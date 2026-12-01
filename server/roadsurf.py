@@ -24,6 +24,13 @@ digest of the cells it covers in its key (roads.road_specs' facts, the plans, th
 cell_tags), so a cached item made before a verdict is not taken for one made after it. A road the photo cannot tell
 (too short, in shade, no references) keeps the regional rule.
 
+Plan 062 (field tracks): a third verdict, GRAVEL (a pale, neutral, hard track the references do not call asphalt: light
+gravel, not rutted dirt; tracks only), a road judged in windows of WIN_M with the windows' vote (a long track through a
+wood and across fields is not "unsure" for the wood's sake), and OSM's tracktype (drivetags: grade1 compacted .. grade5
+grass, source "S3:tracktype") as the fallback surface where the aerial gives no verdict: the aerial overrides it, so
+the tracktype's own values are not the map's "surface" here (photo_values), and grade4 / 5 tracks without a mapped
+surface count as unpaved references where the map has few. BNE_TRACK_SURFACE=off: the tracktype fallback not read.
+
 BNE_ROADSURF=off: none of it; BNE_ROADSURF_NOW=1 (tools, tests): verdicts used as soon as they are made."""
 import hashlib
 import json
@@ -39,7 +46,7 @@ import dnp
 log = logging.getLogger("earthd.roadsurf")
 
 ON = os.environ.get("BNE_ROADSURF", "on").lower() not in ("off", "0", "false")
-FORMAT = 1                  # the store's folder (v1): bump when a verdict would come out otherwise
+FORMAT = 2                  # the store's folder (v2): bump when a verdict would come out otherwise (2: plan 062)
 ZOOM = 17
 CANDIDATE_CLASSES = {"residential", "service", "unclassified", "unknown", "track"}
 PAVED_REF_CLASSES = {"primary", "secondary", "tertiary"}    # (untagged: paved references; motorways and trunks are wider
@@ -66,7 +73,15 @@ VERGE_EXG = 0.04
 VERGE_L = 115.0             # ... both the road and its verges this bright at least (under a canopy both are the trees)
 SCALE = (25.0, 0.04, 0.03, 6.0)     # luma, saturation, excess green, luma spread: one unit each (roadscore)
 MAX_REFS = 80               # references of each kind measured at most (the nearest to the cell's centre)
-PAVED, UNPAVED = 1, 2
+PAVED, UNPAVED, GRAVEL = 1, 2, 3
+WIN_M = 60.0                # m of road per window (the vote)
+WIN_N = 15                  # samples a window needs (shade and canopy leave few)
+VOTE = 0.6                  # the share of the decided windows' samples a verdict needs
+COVER = 0.4                 # the share of the measured windows' samples the decided ones need
+GRAV_L = 140.0              # the pale hard track: luma at least (plan 012's rule, on 271 roads of known surface)
+GRAV_SAT = (0.03, 0.12)     # ... saturation between
+GRAV_EXG = 0.03             # ... |excess green| at most
+SOFT_TRACKTYPES = ("grade4", "grade5")      # (almost always ground or grass: unpaved references; never grade1)
 
 _T0_ENV = "BNGE_ROADSURF_T0"
 NOW = os.environ.get("BNE_ROADSURF_NOW") == "1"
@@ -132,7 +147,7 @@ def entry(cell):
             v, t = int(rec[0]), float(rec[1])
         except (TypeError, ValueError, IndexError):
             continue
-        if v in (PAVED, UNPAVED) and t < lim:
+        if v in (PAVED, UNPAVED, GRAVEL) and t < lim:
             got[fid] = v
     with _lock:
         _entries[cell] = got
@@ -204,13 +219,41 @@ def candidates(feats, vals=None):
         return np.zeros(n, bool)
     fast.require(392, "roadsurf_candidates")
     return fast._ef.roadsurf_candidates(
-        n, cls, roadsmod._map_surface_values(feats) if vals is None else vals,
+        n, cls, photo_values(feats, vals),
         lambda: roadsmod._osm_values(feats, "lanes", *roadsmod.OSM_LANES), feats.attrs.get("osm_smoothness"),
         sorted(CANDIDATE_CLASSES), sorted(roadsmod.GOOD_SMOOTHNESS))
 
 
 _store_seen = []        # [bool]: the store's folder was there at this process's first look (made later: no verdict of
                         # it is older than this run's start, NOW aside)
+
+
+def photo_values(feats, vals=None):
+    """The map's surface values (roads._map_surface_values; vals: that list) with the tracktype-derived ones
+    ("S3:tracktype", drivetags.join) left out: the aerial judges those roads, the tracktype is only the fallback."""
+    import roads as roadsmod
+    vals = roadsmod._map_surface_values(feats) if vals is None else vals
+    src = feats.attrs.get("surface_src")
+    if src is None:
+        return vals
+    return [None if str(s) == "S3:tracktype" else v for v, s in zip(vals, src)]
+
+
+def with_verdicts(feats, vals):
+    """vals (the map's surface values, the tracktype's among them) with the ones the aerial's verdict replaces left
+    out, so that the verdict is used (roads.road_specs): a paved or gravel verdict replaces the tracktype's surface; an
+    unpaved one only a hard one (compacted, gravel: grade1 / 2), a grade3 - 5 track keeps its ground or grass."""
+    src = feats.attrs.get("surface_src")
+    if src is None or not ON:
+        return vals
+    got = layer_verdicts(feats)
+    if not got:
+        return vals
+    vals = list(vals)
+    for i, v in got.items():
+        if str(src[i]) == "S3:tracktype" and (v in (PAVED, GRAVEL) or str(vals[i]) in ("compacted", "gravel")):
+            vals[i] = None
+    return vals
 
 
 def _store_exists():
@@ -338,8 +381,9 @@ def measure_cell(key, layer, neighbours=()):
         cls = f.attrs.get("class")
         if cls is None:
             continue
-        vals = roadsmod._map_surface_values(f)
+        vals = photo_values(f)
         sub = f.attrs.get("subtype")
+        tt = f.attrs.get("osm_tracktype")
         for i, c in enumerate(cls.tolist()):
             c = str(c)
             fid = str(f.ids[i])
@@ -348,6 +392,8 @@ def measure_cell(key, layer, neighbours=()):
             v = vals[i]
             if v is None:
                 kind = PAVED if c in PAVED_REF_CLASSES else None
+                if c == "track" and tt is not None and str(tt[i]).strip().lower() in SOFT_TRACKTYPES:
+                    kind = UNPAVED      # (grade4 / 5: soft ground or grass, where the map has few mapped unpaved)
             else:
                 k = roadsmod.surface_kind(c, v)
                 kind = PAVED if k == "paved" else UNPAVED if k in ("gravel", "dirt") else None
@@ -359,7 +405,9 @@ def measure_cell(key, layer, neighbours=()):
             refs[kind].append((d, f, i))
     if len(refs[PAVED]) < MIN_REFS or len(refs[UNPAVED]) < MIN_REFS:
         return {"cell": cell, "skipped": "refs", "n_paved_refs": len(refs[PAVED]), "n_unpaved_refs": len(refs[UNPAVED])}
-    rows = [(layer, i, 0) for i in cand_rows]
+    # (a track may come out GRAVEL, role 3: a pale hard field track; the other classes' verdicts are paved or unpaved)
+    cls_l = layer.attrs.get("class")
+    rows = [(layer, i, 3 if str(cls_l[i]) == "track" else 0) for i in cand_rows]
     for kind in (PAVED, UNPAVED):
         rows += [(f, i, kind) for _, f, i in sorted(refs[kind], key=lambda r: r[0])[:MAX_REFS]]
     pts, poly_off, poly_road = [], [0], []
@@ -374,32 +422,34 @@ def measure_cell(key, layer, neighbours=()):
     if not pts:
         return None
     pts = np.ascontiguousarray(np.concatenate(pts))
-    cpts = np.concatenate([np.asarray(r, np.float64)[:, :2] for (f, i, k) in rows if k == 0
+    cpts = np.concatenate([np.asarray(r, np.float64)[:, :2] for (f, i, k) in rows if k in (0, 3)
                            for part in f.parts(i) for r in part])
     src = _pick_source(lat_c, lon_c, cpts)
     if src is None:
         return {"cell": cell, "skipped": "tiles"}
-    fast.require(231, "road surfaces from the photo")
+    fast.require(682, "road surfaces from the photo")
     role = np.array([k for _, _, k in rows], np.int8)
     feats_out, verdict, rinfo, n_read = fast._ef.road_photo_surface(
         src[1], ZOOM, pts, np.asarray(poly_off, np.int64), np.asarray(poly_road, np.int64), role, list(OFFSETS_M),
         {"step": STEP_M, "end": END_M, "dark": DARK_L, "min_n": MIN_SAMPLES, "min_have": MIN_HAVE,
          "min_refs": MIN_REFS, "margin": MARGIN, "outlier": OUTLIER, "verge": VERGE_M, "vis_min": VIS_MIN,
-         "verge_sat": VERGE_SAT, "verge_exg": VERGE_EXG, "verge_l": VERGE_L}, list(FLOOR), list(SCALE))
+         "verge_sat": VERGE_SAT, "verge_exg": VERGE_EXG, "verge_l": VERGE_L, "win": WIN_M, "win_n": WIN_N,
+         "vote": VOTE, "cover": COVER, "grav_l": GRAV_L, "grav_sat_lo": GRAV_SAT[0], "grav_sat_hi": GRAV_SAT[1],
+         "grav_exg": GRAV_EXG}, list(FLOOR), list(SCALE))
     np_refs, nu_refs = divmod(int(rinfo[16]), 1000)
     out = {"cell": cell, "src": src[0], "candidates": len(cand_rows), "tiles": int(n_read),
            "n_paved_refs": np_refs, "n_unpaved_refs": nu_refs,
            "refs": None if rinfo[0] != rinfo[0] else [round(float(v), 3) for v in rinfo[:16]],
-           "paved": 0, "unpaved": 0, "unsure": 0, "unmeasured": 0}
+           "paved": 0, "unpaved": 0, "gravel": 0, "unsure": 0, "unmeasured": 0}
     now = time.time()
     new_v, new_u = {}, {}
     if np_refs >= MIN_REFS and nu_refs >= MIN_REFS:
         for r, i in enumerate(cand_rows):
             v = int(verdict[r])
             fid = str(ids[i])
-            if v in (PAVED, UNPAVED):
+            if v in (PAVED, UNPAVED, GRAVEL):
                 new_v[fid] = [v, now]
-                out["paved" if v == PAVED else "unpaved"] += 1
+                out[{PAVED: "paved", UNPAVED: "unpaved", GRAVEL: "gravel"}[v]] += 1
             elif v == 0:
                 new_u[fid] = now        # (measured, the photo cannot tell: the regional rule stays; not asked again)
                 out["unsure"] += 1

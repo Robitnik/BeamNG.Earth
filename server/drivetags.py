@@ -173,7 +173,7 @@ def join(t, feats, key):
     feats.attrs["osm_tracktype"] = cols["tracktype"]
     feats.attrs["osm_ford"] = cols["ford"]
     feats.attrs["osm_calming"] = cols["traffic_calming"]
-    if drivefeat.UNPAVED:
+    if drivefeat.UNPAVED or drivefeat.TRACK_SURFACE:
         # (the map's own surfaces kept beside: a layer joined again, a later build's tracktypes, starts from them)
         if "osm_surface_map" not in feats.attrs:
             raw = feats.attrs.get("osm_surface")

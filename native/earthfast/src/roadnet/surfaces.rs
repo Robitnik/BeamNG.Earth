@@ -33,6 +33,8 @@ const PAVED: i8 = 0;
 const COBBLE: i8 = 1;
 const GRAVEL: i8 = 2;
 const DIRT: i8 = 3;
+/// roadsurf.py's GRAVEL verdict (road_photo_surface: a pale, hard, neutral road)
+const GRAVEL_VERDICT: i64 = 3;
 const KINDS: [&str; 4] = ["paved", "cobble", "gravel", "dirt"];
 
 /// roads' surface sets and STYLE's paved flags, made once per process (roads._surface_rules).
@@ -283,7 +285,10 @@ impl SurfaceRules {
             if vals[i].is_some() {
                 continue;
             }
-            if v == unpaved {
+            if v == GRAVEL_VERDICT {
+                // (a pale, hard field track, plan 062: light gravel; "compacted" is gravel's own kind)
+                vals[i] = Some(if cls[i] == "track" { "compacted" } else { "gravel" }.to_owned());
+            } else if v == unpaved {
                 if cls[i] != "track" {
                     vals[i] = Some("gravel".to_owned());
                 }

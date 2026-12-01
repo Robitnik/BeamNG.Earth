@@ -178,3 +178,103 @@ class RoadSurfTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+PALE = (178, 172, 168)          # (a pale, neutral, hard-looking track: luma ~173, saturation 0.06)
+
+
+class TrackSurfaceTest(unittest.TestCase):
+    """Plan 062: the pale hard track is GRAVEL (tracks only), and a road is judged by its windows' vote."""
+
+    REFS = ROADS[:6]            # three grey tertiary (paved references), three tan gravel (unpaved ones)
+    PROBES = {"pale": 100, "mixed": 130, "mostly": 160, "dirty": 190}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(self.tmp.name, "imagery", "naipusda")
+        a = np.zeros((256, 256, 3), np.uint8)
+        a[:] = FIELD
+        for row, col, *_ in self.REFS:
+            a[row - 2:row + 3, :] = col
+        # a pale road all along; half pale, half tan; three quarters pale (the rest tan); tan all along
+        a[98:103, :] = PALE
+        a[128:133, :128] = PALE
+        a[128:133, 128:] = TAN
+        a[158:163, :192] = PALE
+        a[158:163, 192:] = TAN
+        a[188:193, :] = TAN
+        d = os.path.join(self.root, str(Z), str(TX))
+        os.makedirs(d, exist_ok=True)
+        Image.fromarray(a).save(os.path.join(d, f"{TY}.jpg"), quality=95)
+
+    def run_kernel(self, role_of_probe, **extra):
+        rows = list(self.REFS) + [(r, None, "track", None, None) for r in self.PROBES.values()]
+        pts, off, pr = [], [0], []
+        for k, r in enumerate(rows):
+            pts += line(r[0])
+            off.append(len(pts))
+            pr.append(k)
+        role = np.array([1, 1, 1, 2, 2, 2] + [role_of_probe] * len(self.PROBES), np.int8)
+        prm = {"step": roadsurf.STEP_M, "end": roadsurf.END_M, "dark": roadsurf.DARK_L, "min_n": roadsurf.MIN_SAMPLES,
+               "min_have": roadsurf.MIN_HAVE, "min_refs": roadsurf.MIN_REFS, "margin": roadsurf.MARGIN,
+               "outlier": roadsurf.OUTLIER, "verge": roadsurf.VERGE_M, "vis_min": roadsurf.VIS_MIN,
+               "verge_sat": roadsurf.VERGE_SAT, "verge_exg": roadsurf.VERGE_EXG, "verge_l": roadsurf.VERGE_L,
+               "grav_l": roadsurf.GRAV_L, "grav_sat_lo": roadsurf.GRAV_SAT[0], "grav_sat_hi": roadsurf.GRAV_SAT[1],
+               "grav_exg": roadsurf.GRAV_EXG, **extra}
+        _, verdict, _, _ = fast._ef.road_photo_surface(
+            self.root, Z, np.array(pts, np.float64), np.array(off, np.int64), np.array(pr, np.int64), role,
+            list(roadsurf.OFFSETS_M), prm, list(roadsurf.FLOOR), list(roadsurf.SCALE))
+        return dict(zip(self.PROBES, verdict.tolist()[6:]))
+
+    def test_pale_track_is_gravel_only_for_a_track(self):
+        track = self.run_kernel(3)
+        self.assertEqual(track["pale"], roadsurf.GRAVEL)
+        self.assertEqual(track["dirty"], roadsurf.UNPAVED, "tan stays unpaved")
+        other = self.run_kernel(0)
+        self.assertNotEqual(other["pale"], roadsurf.GRAVEL, "role 0 never gets the gravel verdict")
+
+    def test_windows_vote(self):
+        win = {"win": 60.0, "win_n": 10}
+        got = self.run_kernel(3, **win)
+        self.assertEqual(got["pale"], roadsurf.GRAVEL)
+        self.assertEqual(got["mostly"], roadsurf.GRAVEL, "three quarters of its windows pale")
+        self.assertEqual(got["dirty"], roadsurf.UNPAVED)
+        self.assertEqual(got["mixed"], self.run_kernel(3)["mixed"], "no majority: the whole road's verdict")
+
+    def test_gravel_verdict_into_the_specs(self):
+        rows = [(100, PALE, "track", None, None), (130, PALE, "residential", None, None)]
+        key = mapcells.cell_of(LAT, line(100)[0][0])
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with mock.patch.object(roadsurf, "cache_dir", lambda: tmp.name), mock.patch.object(roadsurf, "ON", True), \
+                mock.patch.object(roadsurf, "NOW", True):
+            roadsurf._entries.clear()
+            roadsurf._store_seen.clear()
+            self.addCleanup(roadsurf._entries.clear)
+            self.addCleanup(roadsurf._store_seen.clear)
+            roadsurf._merge(str(key), {"rs000": [roadsurf.GRAVEL, time.time() - 5],
+                                       "rs001": [roadsurf.GRAVEL, time.time() - 5]}, {}, "test")
+            specs = roads.road_specs(layer(rows))
+            self.assertEqual(specs[0].kind, "gravel")
+            self.assertEqual(specs[0].surf, "compacted")
+
+    def test_tracktype_surface_gives_way_to_the_verdict(self):
+        f = layer([(100, PALE, "track", None, None), (130, PALE, "track", None, None)])
+        f.attrs["surface_src"] = np.array(["S3:tracktype", "S3:tracktype"], object)
+        f.attrs["osm_surface"] = np.array(["compacted", "grass"], object)
+        key = mapcells.cell_of(LAT, line(100)[0][0])
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with mock.patch.object(roadsurf, "cache_dir", lambda: tmp.name), mock.patch.object(roadsurf, "ON", True), \
+                mock.patch.object(roadsurf, "NOW", True):
+            roadsurf._entries.clear()
+            roadsurf._store_seen.clear()
+            self.addCleanup(roadsurf._entries.clear)
+            self.addCleanup(roadsurf._store_seen.clear)
+            self.assertEqual(roadsurf.photo_values(f), [None, None], "the tracktype's values are not the map's")
+            self.assertTrue(roadsurf.candidates(f).all())
+            roadsurf._merge(str(key), {"rs000": [roadsurf.UNPAVED, time.time() - 5],
+                                       "rs001": [roadsurf.UNPAVED, time.time() - 5]}, {}, "test")
+            vals = roadsurf.with_verdicts(f, ["compacted", "grass"])
+            self.assertEqual(vals, [None, "grass"], "unpaved: replaces the hard one, a soft one stays")

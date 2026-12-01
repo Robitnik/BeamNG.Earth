@@ -31,11 +31,14 @@ ENDS = os.environ.get("BNE_ROAD_ENDS", "off").strip().lower() in _ON
 MARKINGS = os.environ.get("BNE_NODE_MARKINGS", "off").strip().lower() in _ON
 RAIL_PROPS = os.environ.get("BNE_RAIL_PROPS", "off").strip().lower() in _ON
 LAMP_TAGS = os.environ.get("BNE_LAMP_TAGS", "off").strip().lower() in _ON
+# a track's tracktype as its surface where the map says none and the aerial cannot (plan 062; roadsurf.py): on by
+# default, BNE_TRACK_SURFACE=off switches it off. Reads the drive shards, but not for the roughness or the fords.
+TRACK_SURFACE = os.environ.get("BNE_TRACK_SURFACE", "on").strip().lower() not in ("off", "0", "false", "no")
 # the switches that read the drive shards (their build in MapData.versions() only then)
-SHARDS = CALMING or UNPAVED or ENDS or RAIL_PROPS
+SHARDS = CALMING or UNPAVED or ENDS or RAIL_PROPS or TRACK_SURFACE
 VERSION = 1                 # the rules' version (MapData.versions()' "drive" entry): bumped when one changes output
 
-SWITCHES = ("BNE_CALMING", "BNE_UNPAVED", "BNE_ROAD_BARRIERS", "BNE_ROAD_ENDS", "BNE_NODE_MARKINGS", "BNE_RAIL_PROPS",
+SWITCHES = ("BNE_CALMING", "BNE_UNPAVED", "BNE_TRACK_SURFACE", "BNE_ROAD_BARRIERS", "BNE_ROAD_ENDS", "BNE_NODE_MARKINGS", "BNE_RAIL_PROPS",
             "BNE_LAMP_TAGS")
 
 

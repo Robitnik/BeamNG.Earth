@@ -71,7 +71,8 @@ fn prm_of(prm: &HashMap<String, f64>, k: &str) -> PyResult<f64> {
 /// Each road's colour numbers along its centre line and beside it, and its verdict against the references.
 ///
 /// root: the source's tile folder (its z / x / y.jpg); lonlat (P, 2) the points of Q polylines (poly_off (Q + 1)), each
-/// one piece of road poly_road[q] (0 .. R); role (R,): 0 a road to judge, 1 a paved reference, 2 an unpaved one, -1 none.
+/// one piece of road poly_road[q] (0 .. R); role (R,): 0 a road to judge, 3 a track to judge (its verdict may be 3,
+/// gravel), 1 a paved reference, 2 an unpaved one, -1 none.
 /// offsets: m across the line for the road's samples. prm: step (m along), end (m left out at each piece's ends: a
 /// junction's other road), dark (luma under it left out: shade), min_n (samples a road needs), min_have (share of its
 /// samples with a tile on the disk), min_refs (references of each kind), margin (the log-likelihood margin a verdict
@@ -82,12 +83,21 @@ fn prm_of(prm: &HashMap<String, f64>, k: &str) -> PyResult<f64> {
 /// the trees). floor (4): the least spread of a reference kind per number; scale (4): the units
 /// of the verge distance.
 ///
+/// Optional prm (plan 062, field tracks): win (m of road per window, 0 / absent: none), win_n (samples a window needs),
+/// vote (the share of the decided windows' samples one verdict needs), cover (the share of the measured windows'
+/// samples the decided ones need), grav_l / grav_sat_lo / grav_sat_hi / grav_exg (the pale hard road: luma at least,
+/// saturation between, |excess green| at most). A road is judged window by window and takes the windows' vote (a long
+/// track that runs through a wood and across fields is not "unsure" for the wood's sake); a road with no decided
+/// majority keeps its whole-road verdict. Role 3 is a road to judge that may be gravel (verdict 3: pale, hard, not
+/// asphalt, not vegetation: a field track).
+///
 /// The references of each kind: their numbers' medians and spreads (1.4826 MAD over the references, at least floor);
 /// a road's log-likelihood under each (independent normals); the nearer kind by `margin` is its verdict, within
 /// `outlier` of that kind.
 ///
 /// Returns (feats (R, 9) f32: samples kept, luma, saturation, excess green, luma spread, share of samples whose tile
-/// was on the disk, the verges' luma, saturation, excess green; verdict (R,) i8: 1 paved, 2 unpaved, 0 measured but
+/// was on the disk, the verges' luma, saturation, excess green; verdict (R,) i8: 1 paved, 2 unpaved, 3 pale hard
+/// (gravel; role 3 only), 0 measured but
 /// neither clearly, -1 not measured (too few samples, tiles not on the disk) or not a road to judge; refs (17,) f32: the
 /// paved and the unpaved references' medians (4 each) and spreads (4 each), references used of each kind packed as
 /// paved * 1000 + unpaved; tiles read (decoded)).
@@ -123,6 +133,14 @@ pub fn road_photo_surface<'py>(py: Python<'py>, root: String, zoom: u32, lonlat:
     let verge_sat = prm_of(&prm, "verge_sat")? as f32;
     let verge_exg = prm_of(&prm, "verge_exg")? as f32;
     let verge_l = prm_of(&prm, "verge_l")? as f32;
+    let opt = |k: &str, d: f64| prm.get(k).copied().unwrap_or(d);
+    let win_m = opt("win", 0.0);
+    let win_n = opt("win_n", 15.0) as usize;
+    let vote = opt("vote", 0.6) as f32;
+    let cover = opt("cover", 0.4) as f32;
+    let grav_l = opt("grav_l", f64::INFINITY) as f32;
+    let (grav_slo, grav_shi, grav_exg) = (opt("grav_sat_lo", 0.03) as f32, opt("grav_sat_hi", 0.12) as f32,
+                                         opt("grav_exg", 0.03) as f32);
     let ll = ll.to_owned();
     let po: Vec<i64> = po.to_vec();
     let pr: Vec<i64> = pr.to_vec();
@@ -132,6 +150,9 @@ pub fn road_photo_surface<'py>(py: Python<'py>, root: String, zoom: u32, lonlat:
         let mut tiles: HashMap<(i64, i64), Tile> = HashMap::new();
         let mut road = vec![Samples::default(); r];
         let mut verge = vec![Samples::default(); r];
+        // (the windows of a judged road: (piece, window along it) -> its road and verge samples, in order)
+        let mut wins: Vec<Vec<(Samples, Samples)>> = vec![Vec::new(); r];
+        let mut wkey: Vec<(usize, i64)> = vec![(usize::MAX, -1); r];
         let mut asked = vec![0usize; r];
         let mut missing = vec![0usize; r];
         // (offsets across: the road's own, then the two verges, flagged)
@@ -178,6 +199,14 @@ pub fn road_photo_surface<'py>(py: Python<'py>, root: String, zoom: u32, lonlat:
                 let (ex, ny) = ((ll[[i1, 0]] - ll[[i0, 0]]) * kx / sl, (ll[[i1, 1]] - ll[[i0, 1]]) * ky / sl);
                 let (lon, lat) = (ll[[i0, 0]] + t * (ll[[i1, 0]] - ll[[i0, 0]]),
                                   ll[[i0, 1]] + t * (ll[[i1, 1]] - ll[[i0, 1]]));
+                let judged = rl[ri] == 0 || rl[ri] == 3;
+                if win_m > 0.0 && judged {
+                    let key = (k, (s / win_m).floor() as i64);
+                    if wkey[ri] != key {
+                        wkey[ri] = key;
+                        wins[ri].push((Samples::default(), Samples::default()));
+                    }
+                }
                 for &(o, is_verge) in &across {
                     // (the normal: left of the direction, (-north, east))
                     let (plon, plat) = (lon + (-ny * o) / kx, lat + (ex * o) / ky);
@@ -214,10 +243,19 @@ pub fn road_photo_surface<'py>(py: Python<'py>, root: String, zoom: u32, lonlat:
                     if l < dark {
                         continue;           // (shade, canopy)
                     }
+                    let (sa, ex) = ((mx - mn) / mx.max(1.0), (2.0 * cg - cr - cb) / (cr + cg + cb).max(1.0));
                     let dst = if is_verge { &mut verge[ri] } else { &mut road[ri] };
                     dst.lum.push(l);
-                    dst.sat.push((mx - mn) / mx.max(1.0));
-                    dst.exg.push((2.0 * cg - cr - cb) / (cr + cg + cb).max(1.0));
+                    dst.sat.push(sa);
+                    dst.exg.push(ex);
+                    if win_m > 0.0 && judged {
+                        if let Some(w) = wins[ri].last_mut() {
+                            let d = if is_verge { &mut w.1 } else { &mut w.0 };
+                            d.lum.push(l);
+                            d.sat.push(sa);
+                            d.exg.push(ex);
+                        }
+                    }
                 }
                 s += step;
             }
@@ -272,7 +310,7 @@ pub fn road_photo_surface<'py>(py: Python<'py>, root: String, zoom: u32, lonlat:
         refs[16] = (np * 1000 + nu) as f32;
         let (Some((cp, sp)), Some((cu, su))) = (mp, mu_) else {
             for i in 0..r {
-                if rl[i] == 0 && fs[i].is_some() {
+                if (rl[i] == 0 || rl[i] == 3) && fs[i].is_some() {
                     verdict[i] = 0;
                 }
             }
@@ -289,24 +327,19 @@ pub fn road_photo_surface<'py>(py: Python<'py>, root: String, zoom: u32, lonlat:
         };
         let lnorm = |sd: &[f32; NF]| -> f32 { (0..NF).map(|c| 2.0 * sd[c].dln()).sum::<f32>() };
         let (np_, nu_) = (lnorm(&sp), lnorm(&su));
-        for i in 0..r {
-            if rl[i] != 0 {
-                continue;
-            }
-            let Some(f) = fs[i] else { continue };
+        // one road's (or window's) verdict from its numbers (f) and its verges' (vl, vs, ve)
+        let classify = |f: &[f32; NF], vl: f32, vs: f32, ve: f32, may_gravel: bool| -> i8 {
             // a road that does not stand out from vegetation-like verges: a field track, not a paved road
-            let (vl, vs, ve) = (feats[i][6], feats[i][7], feats[i][8]);
             if vl.is_finite() && vl >= verge_l && f[0] >= verge_l && (vs >= verge_sat || ve >= verge_exg) {
                 let dv = (((f[0] - vl) / scale[0]).sq() + ((f[1] - vs) / scale[1]).sq()
                     + ((f[2] - ve) / scale[2]).sq()).sqrt();
                 if dv < vis_min {
-                    verdict[i] = 2;
-                    continue;
+                    return 2;
                 }
             }
-            let (dp, du) = (d2(&f, &cp, &sp), d2(&f, &cu, &su));
+            let (dp, du) = (d2(f, &cp, &sp), d2(f, &cu, &su));
             let (lp, lu) = (dp + np_, du + nu_);       // (-2 log-likelihood, up to a constant)
-            verdict[i] = if (lp - lu).abs() < margin {
+            let v = if (lp - lu).abs() < margin {
                 0
             } else if lp < lu {
                 if dp <= outlier { 1 } else { 0 }
@@ -315,6 +348,47 @@ pub fn road_photo_surface<'py>(py: Python<'py>, root: String, zoom: u32, lonlat:
             } else {
                 0
             };
+            // (a pale, neutral, hard-looking track the references do not call asphalt: light gravel, not rutted dirt)
+            if may_gravel && v != 1 && f[0] >= grav_l && f[1] >= grav_slo && f[1] <= grav_shi && f[2].abs() <= grav_exg {
+                return 3;
+            }
+            v
+        };
+        for i in 0..r {
+            if rl[i] != 0 && rl[i] != 3 {
+                continue;
+            }
+            let may_gravel = rl[i] == 3;
+            // (the whole road's own numbers need most of its tiles on the disk; its windows need only their own: a
+            // long track's far end the player has not been to leaves its near windows to judge)
+            if let Some(f) = fs[i] {
+                verdict[i] = classify(&f, feats[i][6], feats[i][7], feats[i][8], may_gravel);
+            }
+            if win_m <= 0.0 {
+                continue;
+            }
+            // the windows' vote (samples as weights)
+            let mut w = [0f32; 4];          // unsure, paved, unpaved, gravel
+            for (rs, vs_) in wins[i].iter() {
+                let mut rs = rs.clone();
+                let Some(wf) = rs.stats(win_n) else { continue };
+                let (vl, vsat, vex) = match vs_.clone().stats(win_n) {
+                    Some(v) => (v[0], v[1], v[2]),
+                    None => (f32::NAN, f32::NAN, f32::NAN),
+                };
+                let k = classify(&wf, vl, vsat, vex, may_gravel);
+                w[k as usize] += rs.lum.len() as f32;
+            }
+            let (decided, measured) = (w[1] + w[2] + w[3], w[0] + w[1] + w[2] + w[3]);
+            if decided <= 0.0 || decided < cover * measured || measured < min_n as f32 {
+                continue;
+            }
+            let hard = w[1] + w[3];
+            if hard >= vote * decided {
+                verdict[i] = if w[3] > w[1] { 3 } else { 1 };
+            } else if w[2] >= vote * decided {
+                verdict[i] = 2;
+            }
         }
         let flat: Vec<f32> = feats.iter().flat_map(|f| f.iter().copied()).collect();
         (flat, verdict, refs, read)

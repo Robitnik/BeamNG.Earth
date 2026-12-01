@@ -29,14 +29,20 @@ Spec = namedtuple("Spec", "width kind oneway dir lanes cls")
 
 class DefaultsTest(unittest.TestCase):
     def test_every_switch_off_by_default(self):
+        """(BNE_TRACK_SURFACE, plan 062, is the one on by default: the tracktype's surface for a track the aerial
+        cannot judge; it reads the drive shards and nothing else of them.)"""
         env = {k: v for k, v in os.environ.items() if k not in drivefeat.SWITCHES}
         with mock.patch.dict(os.environ, env, clear=True):
             import importlib
             m = importlib.reload(drivefeat)
             try:
                 self.assertFalse(any((m.CALMING, m.UNPAVED, m.BARRIERS, m.ENDS, m.MARKINGS, m.RAIL_PROPS,
-                                      m.LAMP_TAGS, m.SHARDS)))
-                self.assertIsNone(m.identity(object()))         # (no "drive" entry in MapData.versions())
+                                      m.LAMP_TAGS)))
+                self.assertTrue(m.TRACK_SURFACE and m.SHARDS)
+                with mock.patch.dict(os.environ, {**env, "BNE_TRACK_SURFACE": "off"}, clear=True):
+                    m = importlib.reload(drivefeat)
+                    self.assertFalse(m.SHARDS)
+                    self.assertIsNone(m.identity(object()))     # (no "drive" entry in MapData.versions())
             finally:
                 importlib.reload(drivefeat)
 
@@ -51,7 +57,8 @@ class DefaultsTest(unittest.TestCase):
                         b = drivefeat.identity(MD())
                     self.assertNotEqual(a, b, flag)
                     self.assertEqual(a[2], "borders:a")
-            off = {f: False for f in ("CALMING", "UNPAVED", "ENDS", "MARKINGS", "RAIL_PROPS", "SHARDS", "COUNTRY")}
+            off = {f: False for f in ("CALMING", "UNPAVED", "ENDS", "MARKINGS", "RAIL_PROPS", "TRACK_SURFACE", "SHARDS",
+                                      "COUNTRY")}
             with mock.patch.multiple(drivefeat, **off):
                 self.assertIsNone(drivefeat.identity(MD()))
                 with mock.patch("countrybounds.signature", lambda: "borders:b"):

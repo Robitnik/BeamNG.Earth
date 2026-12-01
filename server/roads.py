@@ -3877,7 +3877,7 @@ def _spec_inputs(feats):
             radius[i] = r
     # surfaces: the map's value, its kind by
     # surface_kind and its token by surface_token, each pair worked out once
-    vals = list(_map_surface_values(feats))
+    vals = roadsurf.with_verdicts(feats, list(_map_surface_values(feats)))    # (the tracktype's surface: the aerial first)
     good = sc["good"]
     name = sc["name"]
     # the aerial's verdict on an untagged minor road (roadsurf.py; this run's, made by an earlier one): unpaved -> gravel
