@@ -239,6 +239,17 @@ M.SCHEMA = {
   expCanadaLidar = { kind = 'bool', default = false, label = 'Detailed Canadian lidar' },
   expStaleRevisit = { kind = 'bool', default = false, label = 'Show the older world while rebuilding' },
   expWinter = { kind = 'bool', default = false, label = 'Winter' },
+  -- the Winter page: each level 'real' (the snow kernel's state) or a fixed one, the same in the look and
+  -- the grip (server snow.py OVERRIDE, the message winter_opts; snowfall: weather.lua); Slipperiness: winter.lua GRIP_K
+  winterSnowfall = { kind = 'enum', default = 'real', values = { 'real', 'none', 'light', 'medium', 'heavy' },
+    label = 'Snowfall' },
+  winterSnowDepth = { kind = 'enum', default = 'real', values = { 'real', '0', '1', '2', '3', '5', '10', '20', '30' },
+    label = 'Snow depth' },
+  winterRoadSnow = { kind = 'enum', default = 'real', values = { 'real', 'clear', 'tracks', 'packed', 'covered' },
+    label = 'Snow on the roads' },
+  winterIce = { kind = 'enum', default = 'real', values = { 'real', 'none', 'spots', 'partial', 'everywhere' },
+    label = 'Ice on the roads' },
+  winterGrip = { kind = 'number', default = 70, min = 0, max = 100, label = 'Slipperiness (%)' },
   expWetRoads = { kind = 'bool', default = false, label = 'Wet roads' },
   expPuddlesV2 = { kind = 'bool', default = false, label = 'New puddles (server)' },
   expLeafCycle = { kind = 'bool', default = false, label = 'Leaf cycle' },
@@ -318,7 +329,9 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls', 'expTunnelLids', 'expSubseaTunnels',
   'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight',
   'expCanadaLidar', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
-  'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
+  'expLeafCycle', 'expLocalSnow', 'expLocalRoadState',
+  -- (the Winter page's own)
+  'winterSnowfall', 'winterSnowDepth', 'winterRoadSnow', 'winterIce', 'winterGrip' }
 
 -- Stored but not on the settings page
 M.HIDDEN = { welcomeSeen = true, updateDismissed = true, devNoticeSeen = true, qualityDetected = true, telemetryChoice = true,
@@ -812,6 +825,12 @@ M.APPLY = {
     local core = ext('beamngEarth_core')
     if core and core.setRoadWear then core.setRoadWear(v) end
   end,
+  -- the Winter page: the server's fixed levels (core.sendWinterOpts) and the client's Slipperiness
+  winterSnowDepth = function() local core = ext('beamngEarth_core') if core and core.sendWinterOpts then core.sendWinterOpts() end end,
+  winterRoadSnow = function() local core = ext('beamngEarth_core') if core and core.sendWinterOpts then core.sendWinterOpts() end end,
+  winterIce = function() local core = ext('beamngEarth_core') if core and core.sendWinterOpts then core.sendWinterOpts() end end,
+  winterSnowfall = function(v) local w = ext('beamngEarth_weather') if w and w.setSnowfall then w.setSnowfall(v) end end,
+  winterGrip = function(v) require('beamngEarth/winter').setGripScale(v) end,
   townSigns = function(v)
     local core = ext('beamngEarth_core')
     if core and core.setTownSigns then core.setTownSigns(v) end

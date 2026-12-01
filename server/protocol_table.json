@@ -377,6 +377,14 @@
     "mode": {"type": "str"}
    }
   },
+  "winter_opts": {
+   "doc": "winter levels (snow.Service.set_override; additive): the settings page's Winter levels, sent after every hello and on a change: depth ('real' / '0' / '1' / '2' / '3' / '5' / '10' / '20' / '30' cm), road ('real' / 'clear' / 'tracks' / 'packed' / 'covered'), ice ('real' / 'none' / 'spots' / 'partial' / 'everywhere'); the server's snow states take them over the real state",
+   "fields": {
+    "depth": {"type": "str"},
+    "road": {"type": "str"},
+    "ice": {"type": "str"}
+   }
+  },
   "road_wear": {
    "doc": "road wear (roadwear.py; additive): the settings page's Road surface detail ('off' / 'basic' / 'full'), sent after every hello and on a change",
    "fields": {
@@ -1258,6 +1266,7 @@
     "bands": {"type": "list"},
     "lake": {"type": "list"},
     "credit": {"type": "str"},
+    "roadsFixed": {"type": "bool", "optional": true, "doc": "the Winter page fixes the roads' snow or ice: every road skin is the server's one state, so the mod writes the per-class road materials even under the local road state (winterroad.lua)"},
     "look": {"type": "dict", "optional": true, "doc": "winter W3 (snowroad.py, BNE_WINTER; winterroad.lua): per plow class P0..P4 marking (paint shown 0..1), deck (a deck's snow 0..1), banks (bin 0..4), dirt (0..2); walks [state, cover 0..8] by sidewalk slot (main, residential cleared, residential left, unmaintained)"}
    }
   },

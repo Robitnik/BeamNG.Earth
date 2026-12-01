@@ -1500,6 +1500,9 @@ local function onMessage(msg)
       M.roadWear = type(v) == 'string' and v or M.roadWear
       if M.roadWear then net.send({ type = 'road_wear', value = M.roadWear }) end
     end
+    -- the Winter page's fixed levels
+    M.winterOptsSent = nil
+    M.sendWinterOpts()
     -- the graphics settings the server serves (terrain detail, tree and building reach, the ground photo's size)
     M.graphicsSent = nil
     M.sendGraphics()
@@ -4382,6 +4385,24 @@ function M.setGermanJunctionSigns(on)
   if M.germanJunctionSigns == on then return end
   M.germanJunctionSigns = on
   net.send({ type = 'german_junctions', on = on })
+end
+
+-- The Winter page's fixed levels (settings winterSnowDepth / winterRoadSnow / winterIce): the server's
+-- snow state takes them over the real one (snow.py OVERRIDE), in the look and the grip alike. Sent at each hello and
+-- each change; 'real' everywhere is the real state.
+function M.winterOpts()
+  local settings = rawget(_G, 'beamngEarth_settings')
+  local get = settings and settings.get or function() return nil end
+  return { type = 'winter_opts', depth = get('winterSnowDepth') or 'real', road = get('winterRoadSnow') or 'real',
+    ice = get('winterIce') or 'real' }
+end
+function M.sendWinterOpts()
+  local m = M.winterOpts()
+  local sig = m.depth .. '/' .. m.road .. '/' .. m.ice
+  if M.winterOptsSent == sig then return end
+  if not (net.isConnected and net.isConnected()) then return end
+  M.winterOptsSent = sig
+  net.send({ type = 'winter_opts', depth = m.depth, road = m.road, ice = m.ice })
 end
 
 -- The road surface's wear (settings roadDetail: 'off' / 'basic' / 'full'): the server builds the road tiles again with

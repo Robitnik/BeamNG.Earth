@@ -131,6 +131,29 @@ export const settingsSchema = [
     ],
   },
   {
+    // winter: the switch (Experimental's before), then each level real or fixed (server snow.py
+    // apply_override, the message winter_opts; the snowfall weather.lua's) and the client's Slipperiness
+    name: "Winter",
+    intro: "Snow and ice from the real weather, or levels of your choice. Each level set to Real follows the real weather where you are; a fixed level is shown and drives the same: the snow you see on the road is the grip you get.",
+    items: [
+      { id: "expWinter", type: "bool", default: false, name: "Winter", desc: "Experimental. Snow and ice from the real weather. Roads get slippery with snow, slush, frost or ice: grip follows the snow on the ground and the road's class (main roads are cleared and salted first, bridges freeze first); the road's condition shows in the status bar. Snow lies on the ground near and far, cut by the real terrain: lower on slopes facing away from the sun, none on cliffs, evergreen forests dark and bare ones brown, rivers open and lakes frozen after a cold spell, permanent snow on high mountains and the poles; the 3D grass thins under snow and deep snow gets its own ground texture. Broadleaf trees go bare tree by tree through late autumn (some oaks and young beeches keep their dead brown leaves), near and far; evergreens stay green. Streets look their winter state by class: main roads plowed to wet black lanes with slush at the edges, side streets packed white with wheel tracks, markings fading under snow, snowbanks along plowed roads, sidewalks shovelled or trampled, white bridge decks. Not yet: snowy roofs and snow on trees",
+        note: RESTART_NOTE },
+      { id: "winterSnowfall", type: "select", default: "real", name: "Snowfall", desc: "Real: as it snows where you are. Light, Medium or Heavy: it always snows that hard, whatever the real sky. None: no snow falls (rain still does).", showIf: c => c.expWinter === true,
+        options: [ { label: "Real", value: "real" }, { label: "None", value: "none" }, { label: "Light", value: "light" }, { label: "Medium", value: "medium" }, { label: "Heavy", value: "heavy" } ] },
+      { id: "winterSnowDepth", type: "select", default: "real", name: "Snow depth", desc: "The snow lying on the ground off the roads: Real (the snow the weather has left here) or a fixed depth everywhere. Deep snow drags the wheels.", showIf: c => c.expWinter === true,
+        options: [ { label: "Real", value: "real" }, { label: "None", value: "0" }, { label: "1 cm", value: "1" }, { label: "2 cm", value: "2" }, { label: "3 cm", value: "3" }, { label: "5 cm", value: "5" }, { label: "10 cm", value: "10" }, { label: "20 cm", value: "20" }, { label: "30 cm", value: "30" } ] },
+      { id: "winterRoadSnow", type: "select", default: "real", name: "Snow on the roads", desc: "Real: plowed and salted by road class as the winter service would. Clear: bare roads. Wet tracks: black wheel tracks with slush between. Packed: packed snow. Covered: loose snow over the whole road. Main roads stay a little cleaner than side streets.", showIf: c => c.expWinter === true,
+        options: [ { label: "Real", value: "real" }, { label: "Clear", value: "clear" }, { label: "Wet tracks", value: "tracks" }, { label: "Packed", value: "packed" }, { label: "Covered", value: "covered" } ] },
+      { id: "winterIce", type: "select", default: "real", name: "Ice on the roads", desc: "Real: black ice and frost where the weather makes them (wet roads freezing at night, freezing rain), worn off by traffic, salt and grit. Patches: on bridges and quiet streets only. Partial: icy patches everywhere. Everywhere: black ice on every road. Ice looks glossy, the status bar names it and a warning shows when the road under you turns icy.", showIf: c => c.expWinter === true,
+        options: [ { label: "Real", value: "real" }, { label: "None", value: "none" }, { label: "Patches", value: "spots" }, { label: "Partial", value: "partial" }, { label: "Everywhere", value: "everywhere" } ] },
+      { id: "winterGrip", type: "float", min: 0, max: 100, step: 5, default: 70, name: "Slipperiness (%)", desc: "How much grip snow and ice take away. 100: the measured values for all-season tyres (very slippery). 70 (the default): about winter tyres. 0: snow and ice grip like a dry road. Applies to traffic too; snow on grass and dirt counts by its depth.", showIf: c => c.expWinter === true },
+      { id: "expLocalSnow", type: "bool", default: false, name: "Local snow", desc: "Experimental, needs Winter. The snow on the ground is worked out for every area round you by height and slope, from that area's own weather and the satellites' snow maps (NOAA IMS): white only where it really snowed or snow still lies, mountains white above their real snowline, valleys and mild places bare. Uses more weather downloads while it is on.",
+        note: RESTART_NOTE, showIf: c => c.expWinter === true },
+      { id: "expLocalRoadState", type: "bool", default: false, name: "Local road state", desc: "Experimental, needs Winter. The snow on the road markings, sidewalks, bridge decks and snowbanks is worked out for every stretch of road round you by its own height and slope, so a mountain road can be white above the snowline and bare below it. Changes roll through the area a little at a time instead of the whole map at once.",
+        note: RESTART_NOTE, showIf: c => c.expWinter === true },
+    ],
+  },
+  {
     // the live air traffic (lua/ge/extensions/beamngEarth/airtraffic.lua, server/airtraffic.py): devo343's Live Air
     // Traffic add-on built in. Off by default; turning it on asks first (consent: what is sent and to whom)
     name: "Air traffic",
@@ -223,17 +246,11 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "expStaleRevisit", type: "bool", default: false, name: "Show the older world while rebuilding", desc: "Experimental. After an update, places you visited before show the previous version's roads, trees, signs and ground photos while the new version builds them, instead of loading as a first visit.",
         note: RESTART_NOTE },
-      { id: "expWinter", type: "bool", default: false, name: "Winter", desc: "Experimental. Snow and ice from the real weather. Roads get slippery with snow, slush, frost or ice: grip follows the snow on the ground and the road's class (main roads are cleared and salted first, bridges freeze first); the road's condition shows in the status bar. Snow lies on the ground near and far, cut by the real terrain: lower on slopes facing away from the sun, none on cliffs, evergreen forests dark and bare ones brown, rivers open and lakes frozen after a cold spell, permanent snow on high mountains and the poles; the 3D grass thins under snow and deep snow gets its own ground texture. Broadleaf trees go bare tree by tree through late autumn (some oaks and young beeches keep their dead brown leaves), near and far; evergreens stay green. Streets look their winter state by class: main roads plowed to wet black lanes with slush at the edges, side streets packed white with wheel tracks, markings fading under snow, snowbanks along plowed roads, sidewalks shovelled or trampled, white bridge decks. Not yet: snowy roofs and snow on trees",
-        note: RESTART_NOTE },
       { id: "expWetRoads", type: "bool", default: false, name: "Wet roads", desc: "Experimental. Rain leaves the roads wet for hours as they dry: less grip and tyre spray while they are wet (included in Winter grip).",
         note: RESTART_NOTE },
       { id: "expPuddlesV2", type: "bool", default: false, name: "New puddles (server)", desc: "Experimental. The world server sends the last day of real rain with the weather, so New puddle look (Weather page) starts with the puddles a wet morning left. Later versions add new puddle shapes and water along the kerbs. Places you visited are built again once with it.",
         note: RESTART_NOTE },
       { id: "expLeafCycle", type: "bool", default: false, name: "Leaf cycle", desc: "Experimental. Broadleaf trees follow the real date at the place: in autumn they colour and lose their leaves over several weeks, one tree at a time, and in spring they leaf out the same way. The dates follow the latitude, the height and the climate. Needs Winter.",
-        note: RESTART_NOTE },
-      { id: "expLocalSnow", type: "bool", default: false, name: "Local snow", desc: "Experimental, needs Winter. The snow on the ground is worked out for every area round you by height and slope, from that area's own weather and the satellites' snow maps (NOAA IMS): white only where it really snowed or snow still lies, mountains white above their real snowline, valleys and mild places bare. Uses more weather downloads while it is on.",
-        note: RESTART_NOTE },
-      { id: "expLocalRoadState", type: "bool", default: false, name: "Local road state", desc: "Experimental, needs Winter. The snow on the road markings, sidewalks, bridge decks and snowbanks is worked out for every stretch of road round you by its own height and slope, so a mountain road can be white above the snowline and bare below it. Changes roll through the area a little at a time instead of the whole map at once.",
         note: RESTART_NOTE },
     ],
   },
@@ -350,7 +367,7 @@ export const settingsSchema = [
 
 // Each page's icon (the pause menu's side buttons take the icon's name, LayoutMenu's tabs the icon) and its button id
 // (the first keeps the old Mods-tab button's id: settings.lua M.BUTTON_ID, pageExists)
-export const PAGE_ICONS = { Graphics: "eyeOutlineOpened", World: "globe", Weather: "weather", "Air traffic": "globe", Experimental: "test", Interface: "cogOutline",
+export const PAGE_ICONS = { Graphics: "eyeOutlineOpened", World: "globe", Weather: "weather", Winter: "snowflake", "Air traffic": "globe", Experimental: "test", Interface: "cogOutline",
   Multiplayer: "peopleOutline", Storage: "floppyDisk", "Add-ons": "puzzleModule", Feedback: "bug", About: "info",
   Developer: "code" }
 // (a name with a space, "Air traffic": a dash in its id)

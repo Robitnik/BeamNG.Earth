@@ -3902,6 +3902,9 @@ class Server:
         out = {"tier": Server.wear_tier(self), "season": getattr(im, "season_mode", None) or "off"}
         # (winter W3: the road skins' winter part, snowroad.skin_key; roadwear.wear_key never reads it)
         rstate = getattr(self, "roadstate", None)
+        svc = getattr(self, "snow", None)
+        if rstate is not None and svc is not None and getattr(svc, "roads_fixed", lambda: False)():
+            rstate = None           # (the Winter page's road / ice level: the server's one state on every tile)
         if rstate is not None and tile is not None:
             out["isolate_skin"] = True
         if rstate is not None and local_skin:
@@ -3915,7 +3918,6 @@ class Server:
                 if not complete or (delivery and shown != part):
                     out["display_snow"] = shown
             return out
-        svc = getattr(self, "snow", None)
         rs = getattr(svc, "road_snow", None) if svc is not None else None
         if rs:
             out["snow"] = dict(rs)
@@ -5349,8 +5351,10 @@ class Server:
         the anchor road tiles (roads.Tracker) do not read it either. Before (Baltimore, 2026-11-28) every connection
         got a new tracker: every tile's content again, the builds running dropped, eight times in 13 min."""
         n = 0
+        svc = getattr(self, "snow", None)
+        fixed = svc is not None and getattr(svc, "roads_fixed", lambda: False)()    # (every client's skins)
         for c in list(getattr(self, "connections", ()) or ()):
-            if getattr(c, "road_patch", False):
+            if getattr(c, "road_patch", False) and not fixed:
                 continue
             reskin = getattr(getattr(c, "roads", None), "reskin", None)
             if not callable(reskin):
@@ -10304,6 +10308,19 @@ class Connection:
                 self.s.snow_changed()
                 for c in list(self.s.connections):
                     c.send({"type": "snow", "snow": snowcovermod.hello()})
+        elif kind == "winter_opts":             # the settings page's Winter levels (snow.Service.set_override)
+            svc = self.s.snow
+            if svc is not None and hasattr(svc, "set_override"):
+                was, was_depth = svc.roads_fixed(), svc.depth_fixed()
+                if svc.set_override(msg):
+                    if was_depth != svc.depth_fixed() and getattr(svc, "field", None) is not None:
+                        self.s.snow_changed()       # (the photos between the snow field's tables and the fixed depth)
+                    for c in list(self.s.connections):      # (every state computed again at its next pose)
+                        tr = getattr(c, "snow", None)
+                        if tr is not None and hasattr(tr, "last"):
+                            tr.last = None
+                    if was != svc.roads_fixed():            # (the road skins between the local and the server's state)
+                        self.s.snow_roads_changed()
         elif kind == "road_wear":               # the settings page's Road detail: the road tiles again, worn or not
             if self.s.set_road_wear(msg.get("value")):
                 self.roads.close()

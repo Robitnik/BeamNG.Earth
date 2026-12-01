@@ -187,7 +187,7 @@ end
 
 -- W1's road conditions -> wetness (0..1)
 M.CONDITION_WET = { dry = 0, damp = 0.35, wet = 0.8, salt_wet = 0.8, slush = 1, wet_ice = 0.9, frost = 0.15,
-  black_ice = 0.5, ice = 0.4, dusting = 0.3, loose = 0.2, packed = 0.2, packed_icy = 0.3 }
+  black_ice = 0.5, ice = 0.4, dusting = 0.3, loose = 0.2, packed = 0.2, packed_icy = 0.3, icy_spots = 0.35 }
 
 ------------------------------------------------------------------------------------------
 -- pure

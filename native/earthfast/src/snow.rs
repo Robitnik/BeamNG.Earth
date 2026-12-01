@@ -44,8 +44,10 @@ pub const DUSTING: u8 = 9;
 pub const LOOSE: u8 = 10;
 pub const PACKED: u8 = 11;
 pub const PACKED_ICY: u8 = 12;
-pub const CONDITION_NAMES: [&str; 13] = ["dry", "damp", "wet", "salt_wet", "frost", "black_ice", "ice", "wet_ice",
-                                         "slush", "dusting", "loose", "packed", "packed_icy"];
+/// A glaze too thin to cover the whole pavement: ice in patches (shade, wheel tracks), the rest bare.
+pub const ICY_SPOTS: u8 = 13;
+pub const CONDITION_NAMES: [&str; 14] = ["dry", "damp", "wet", "salt_wet", "frost", "black_ice", "ice", "wet_ice",
+                                         "slush", "dusting", "loose", "packed", "packed_icy", "icy_spots"];
 
 /// Plow classes P0..P4 (motorway/trunk, primary/secondary, tertiary, residential, service/track) and the bridge variant.
 pub const CLASSES: usize = 5;
@@ -494,8 +496,20 @@ pub fn pavement(h: &Hour, veh: i64, bridge: bool) -> i64 {
 /// The water a drained pavement keeps, 0.01 mm: its macrotexture's (mean texture depth 0.5-1.2 mm on road asphalt, about
 /// half of it held once the free film has run off).
 pub const FILM_HOLD: i64 = 50;
-/// The thinnest ice film (0.01 mm) on bare pavement that reads as black ice.
+/// The thinnest ice film (0.01 mm) on bare pavement that reads as icy spots (a glaze this thin is patchy).
 pub const BLACK_ICE_MIN: i64 = 5;
+/// The ice film (0.01 mm) from which bare pavement reads as whole black ice (0.05 mm before).
+pub const BLACK_ICE_FULL: i64 = 10;
+/// A thin ice film (0.01 mm): tyres wear it at ICE_WEAR_K, a thicker glaze four times slower.
+pub const THIN_ICE: i64 = 30;
+/// Vehicles an hour at which traffic takes half of a thin ice film in that hour.
+pub const ICE_WEAR_K: i64 = 1500;
+/// A packed layer thinner than this depth (0.1 mm: 1 cm) is worn by traffic and the sun.
+pub const THIN_PACKED_D: i64 = 100;
+/// Vehicles an hour at which traffic takes half of a thin packed layer in that hour.
+pub const PACKED_WEAR_K: i64 = 2500;
+/// The sun's sublimation below 0 degC: shortwave (W/m2) / this, 0.01 mm an hour (600 W/m2: 0.04 mm/h).
+pub const SUBLIM_DIV: i64 = 4 * SUN_EVAP_DIV;
 /// The sun's evaporation from a wet pavement: shortwave (W/m2) / this, 0.01 mm an hour (600 W/m2: 0.15 mm/h, the
 /// Penman radiation term: Delta / (Delta + gamma) ~0.55 of the net radiation, ~40 % of it left after the pavement's own
 /// heating, at 2.45 MJ/kg; at / 100 it was 0.06 mm/h).
@@ -608,6 +622,38 @@ impl Road {
             }
             frost -= frost * veh / (veh + 200);
             water -= water * veh / (veh + 2000);
+            // tyres abrade a thin ice film and a thin packed layer: a refrozen damp film or the last
+            // centimetre of packed snow on a used road goes within hours to a day, not until the next thaw (Broumov
+            // 2026-11-27..30: a tertiary bridge kept 'packed_icy' for 4 days over 3 mm of ground snow). Thick glaze
+            // (freezing rain) and a real packed-snow cover (over 1 cm) wear four times slower / not at all.
+            if ice > 0 {
+                let k = if ice <= THIN_ICE { ICE_WEAR_K } else { 4 * ICE_WEAR_K };
+                ice -= ice * veh / (veh + k);
+            }
+            if packed > 0 && packed / 4 < THIN_PACKED_D {
+                let w = packed * veh / (veh + PACKED_WEAR_K);
+                packed -= w;
+                edge += w / 2;
+            }
+        }
+        // the sun sublimates frost, a thin ice film and a thin packed layer below 0 degC (a quarter of the
+        // wet film's sun evaporation: the latent heat of sublimation, the ice's higher albedo)
+        if tp <= 0 && h.sw > 0 {
+            let mut sub = h.sw / SUBLIM_DIV;
+            for v in [&mut frost, &mut ice] {
+                let x = (*v).min(sub);
+                *v -= x;
+                sub -= x;
+            }
+            if packed / 4 < THIN_PACKED_D {
+                packed -= packed.min(sub);
+            }
+        }
+        // preventive salting against frost and black ice: a salted class whose pavement is wet near or
+        // below freezing, or already carries frost or an ice film, gets a dose (TxDOT / Cordulus: anti-icing before the
+        // freeze; the Czech winter service treats its first-order roads within 2-3 h, vyhl. 104/1997 Sb.)
+        if salts && tp < 100 && tp > -900 && (water >= 3 || ice > 0 || frost > 0) && salt < SALT_DOSE as i64 / 2 {
+            salt = SALT_DOSE as i64;
         }
         // plow: once the loose depth reaches the trigger (5 cm in M1-M2, 3 cm in M3-M4), one pass per cycle: 90 % of
         // it to the banks, 0.5 cm left; salted classes get a dose, the packed-snow regimes grit [R1; the pass is
@@ -636,6 +682,11 @@ impl Road {
                     grit = GRIT_H as i64;
                 }
             }
+        }
+        // where the regime grits instead of salting (M3-M4: the Czech third-class and local roads get inert
+        // grit, vyhl. 104/1997 Sb.), a plowed class carrying an ice film or frost is gritted
+        if !salts && regime >= 3 && plowed(regime, class) && (ice >= BLACK_ICE_MIN || frost > 0) {
+            grit = GRIT_H as i64;
         }
         // melt above 0 degC: contact 1 mm per degC an hour, plus the sun on a 0.5 albedo cover; snow first, then the
         // films
@@ -707,8 +758,10 @@ impl Road {
                 WET_ICE
             } else if ice >= 150 {
                 ICE
-            } else {
+            } else if ice >= BLACK_ICE_FULL {
                 BLACK_ICE
+            } else {
+                ICY_SPOTS
             }
         } else if snow_d >= 10 {
             if packed >= 40 && (packed_d >= loose || loose < 100) {
@@ -1510,6 +1563,58 @@ mod tests {
         let out = run_roads(&recs, 21, &FLAT, 2);
         assert_eq!(out[3].cond, BLACK_ICE, "P3 {:?}", out[3]);
         assert_eq!(out[CLASSES + 3].cond, BLACK_ICE, "P3 deck {:?}", out[CLASSES + 3]);
+    }
+
+    /// A humid night's glaze, then a cold (-2 degC) day: the salted classes never freeze, the gritted ones
+    /// are gritted, a track nobody treats keeps its glaze.
+    #[test]
+    fn a_night_glaze_wears_off_busy_roads_by_noon() {
+        let mut spec = vec![(6usize, 500, 450, 200, 100, 500, 12)];
+        for k in 0..14 {
+            let ts = 500 - k * 50;
+            spec.push((1, ts, ts - 100, 0, 0, ts, (18 + k) % 24));
+        }
+        // 08:00 .. 13:00 at -2 degC, the pavement -2, 300 W/m2
+        spec.push((6, -200, -400, 0, 300, -200, 8));
+        let f = wx(&spec);
+        let recs = rows(&f);
+        let night = run_roads(&recs, 19, &FLAT, 3);
+        assert!(matches!(night[2].cond, BLACK_ICE | ICY_SPOTS), "P2 at night {:?}", night[2]);
+        assert!(!matches!(night[1].cond, BLACK_ICE | ICE | ICY_SPOTS | FROST), "P1 salted {:?}", night[1]);
+        // (P2 in M3 is not salted: gritted from the night on, its glaze thinner by noon)
+        assert!(night[2].grit, "P2 gritted at night {:?}", night[2]);
+        let noon = run_roads(&recs, recs.len() - 1, &FLAT, 3);
+        assert!(noon[2].grit || matches!(noon[2].cond, DRY | DAMP | ICY_SPOTS), "P2 at noon {:?}", noon[2]);
+        assert!(!matches!(noon[1].cond, BLACK_ICE | ICE | ICY_SPOTS | FROST), "P1 at noon {:?}", noon[1]);
+        assert!(!matches!(noon[4].cond, DRY | DAMP) && !noon[4].grit, "P4 (a track) keeps its glaze {:?}", noon[4]);
+    }
+
+    /// Broumov 2026-11-26..30: ~1.5 cm of snow, then dry days round -2 degC: a tertiary road and its
+    /// bridge must not keep packed (icy) snow for days.
+    #[test]
+    fn a_thin_packed_layer_does_not_last_for_days() {
+        let mut f = Vec::new();
+        for k in 0..8 {
+            let mut r = rec(-200, 30, 1000, -200, k % 24);
+            r[F_TD] = -350;
+            r[F_SW] = 0;
+            f.extend_from_slice(&r);
+        }
+        for h in 8..56 {
+            let day = (9..16).contains(&(h % 24));
+            let ts = if day { -100 } else { -300 };
+            let mut r = rec(ts, 0, 0, ts, h % 24);
+            r[F_TD] = ts - 300;
+            r[F_SW] = if day { 250 } else { 0 };
+            f.extend_from_slice(&r);
+        }
+        let recs = rows(&f);
+        let snowed = run_roads(&recs, 7, &FLAT, 3);
+        assert!(snowed[CLASSES + 2].depth > 0, "it snowed on the deck {:?}", snowed[CLASSES + 2]);
+        let out = run_roads(&recs, recs.len() - 1, &FLAT, 3);
+        for k in [2, CLASSES + 2] {
+            assert!(!matches!(out[k].cond, PACKED | PACKED_ICY | LOOSE), "class {k} after 2 days {:?}", out[k]);
+        }
     }
 
     #[test]

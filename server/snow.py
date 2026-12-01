@@ -129,8 +129,93 @@ def _mm(v01):
     return round(v01 / 10.0, 1)
 
 
+# The settings page's Winter levels over the kernel's real state (the message winter_opts): each 'real' or a
+# fixed level, applied to the kernel's outputs before anything is made of them, so the ground photos' band table, the
+# road look (W3) and the grip (the message's rows) all show the same thing.
+OVERRIDE_REAL = {"depth": "real", "road": "real", "ice": "real"}
+OVERRIDE_VALUES = {"depth": ("real", "0", "1", "2", "3", "5", "10", "20", "30"), "road": ("real", "clear", "tracks", "packed", "covered"),
+                   "ice": ("real", "none", "spots", "partial", "everywhere")}
+# snow.rs condition codes (CONDITION_NAMES order)
+DRY, DAMP, WET, SALT_WET, FROST, BLACK_ICE, ICE, WET_ICE, SLUSH, DUSTING, LOOSE, PACKED, PACKED_ICY, ICY_SPOTS = range(14)
+BARE = (DRY, DAMP, WET, SALT_WET, FROST, BLACK_ICE, ICE, WET_ICE, ICY_SPOTS)
+ICY = (FROST, BLACK_ICE, ICE, WET_ICE, ICY_SPOTS)
+# snow.rs BIN_EDGE (0.1 mm): the depth bins' lower edges
+BIN_EDGE = (0, 5, 100, 500, 1500, 3000, 6000)
+# road snow per level and plow class P0..P4: (condition, lane depth 0.1 mm, edge condition, edge depth, wheel-track
+# permille); main roads a little cleaner than side streets 
+ROAD_LEVELS = {
+    "clear": [(DRY, 0, DRY, 0, 0)] * 5,
+    "tracks": [(SALT_WET, 0, SLUSH, 60, 1000), (SALT_WET, 0, SLUSH, 90, 1000), (SLUSH, 30, SLUSH, 120, 900),
+               (SLUSH, 45, SLUSH, 150, 800), (SLUSH, 60, LOOSE, 200, 700)],
+    "packed": [(SALT_WET, 0, SLUSH, 90, 1000), (SLUSH, 45, SLUSH, 150, 900), (PACKED, 150, LOOSE, 250, 700),
+               (PACKED, 200, LOOSE, 300, 600), (PACKED, 250, LOOSE, 350, 500)],
+    "covered": [(SLUSH, 60, SLUSH, 200, 900), (PACKED, 200, LOOSE, 350, 600), (LOOSE, 300, LOOSE, 450, 300),
+                (LOOSE, 400, LOOSE, 500, 200), (LOOSE, 500, LOOSE, 600, 100)],
+}
+
+
+def _cover(d):
+    """snow.rs cover(): the ground's cover 0..8 at depth d (0.1 mm)."""
+    if d < BIN_EDGE[1]:
+        return 0
+    if d < 100:
+        return 1 + d * 3 // 100
+    if d < 500:
+        return 4 + (d - 100) * 4 // 400
+    return 8
+
+
+def _bin(d):
+    return max(b for b in range(7) if d >= BIN_EDGE[b])
+
+
+def _iced(cond, cls, deck, level):
+    """A road row's condition under the Ice level: 'none' takes the ice away (frost and glaze to a damp road,
+    icy packed snow to packed); 'spots' black ice on bridges, icy patches on quiet streets (P3, P4); 'partial' icy
+    patches on every bare road, black ice on bridges; 'everywhere' black ice on every bare road. Snow over the
+    pavement stays snow (packed snow polishes to icy packed)."""
+    if level == "none":
+        return DAMP if cond in ICY else PACKED if cond == PACKED_ICY else cond
+    if cond == PACKED:
+        return PACKED_ICY if (level == "everywhere" or deck or (level == "partial" and cls >= 3)) else cond
+    if cond not in BARE:
+        return cond
+    if deck or level == "everywhere":
+        return BLACK_ICE
+    if level == "partial" or cls >= 3:
+        return ICY_SPOTS
+    return cond
+
+
+def apply_override(g, roads, bands, ov):
+    """The kernel's outputs (snow_state: ground g [GROUND_OUT], road rows P0..P4 then the decks [cond,
+    depth, tp, edge cond, edge depth, grit, track, banks], band rows [z, depths x3, age]) under the Winter levels ov
+    (OVERRIDE_REAL's keys): new lists, the input untouched. Pure."""
+    ov = ov or OVERRIDE_REAL
+    g, roads, bands = list(g), [list(r) for r in roads], [list(b) for b in bands]
+    depth = ov.get("depth", "real")
+    if depth != "real":
+        d = int(depth) * 100                     # cm -> 0.1 mm
+        g[0], g[8], g[9] = d, _bin(d), _cover(d)
+        g[1] = d * 120 // 1000                   # SWE at a settled 120 kg/m3 (0.01 mm)
+        for b in bands:
+            b[1] = b[2] = b[3] = d
+    road = ov.get("road", "real")
+    if road != "real":
+        for k, r in enumerate(roads):
+            c, dep, ec, ed, tr = ROAD_LEVELS[road][k % 5]
+            r[0], r[1], r[3], r[4], r[6] = c, dep, ec, ed, tr
+    ice = ov.get("ice", "real")
+    if ice != "real":
+        for k, r in enumerate(roads):
+            r[0] = _iced(r[0], k % 5, k >= 5, ice)
+            if r[0] in ICY and r[2] > -50:
+                r[2] = -200                      # (the readout's pavement: below freezing where it is ice)
+    return g, roads, bands
+
+
 def message(recs, upto, t, lat, lon, z_site, z_cell, regime, prev_bin=-1, src="real", built=0, raw=None,
-            winter=True, prev_banks=None):
+            winter=True, prev_banks=None, override=None):
     """The 'snowstate' message for a site (pure but for the kernel): recs [n, NF] int32, the current row `upto`, its
     UTC hour t, the site's elevation (m) and the forcing's (m), the regime, the previous depth bin (hysteresis).
     raw: a dict that gets the kernel's own band rows and road condition codes (the W2 table: w2_table) and W3's road
@@ -146,6 +231,8 @@ def message(recs, upto, t, lat, lon, z_site, z_cell, regime, prev_bin=-1, src="r
                  for r in roads]
         g = [0] * 10 + list(g[10:])
         bands, lake = [], []
+    elif override and any(v != "real" for v in override.values()):
+        g, roads, bands = apply_override(g, roads, bands, override)      # 
     look = None
     if winter:
         import snowroad
@@ -186,13 +273,13 @@ def message(recs, upto, t, lat, lon, z_site, z_cell, regime, prev_bin=-1, src="r
                          "walks": [list(w) for w in look["walks"]]}} if look else {})}
 
 
-def preset_message(name, lat, lon, prev_bin=-1, raw=None, prev_banks=None):
+def preset_message(name, lat, lon, prev_bin=-1, raw=None, prev_banks=None, override=None):
     """A preset's snowstate (the same for every player: its own synthetic window, regime and site)."""
     fast.require(NATIVE, "snow preset")
     recs, regime, z, lat_e2 = fast._ef.snow_preset(name)
     n = recs.shape[0]
     msg = message(recs, n - 1, 0, lat_e2 / 100.0, lon, z, z, regime, prev_bin, src=name, raw=raw,
-                  prev_banks=prev_banks)
+                  prev_banks=prev_banks, override=override)
     msg["lat"], msg["lon"] = float(lat), float(lon)
     return msg
 
@@ -317,6 +404,7 @@ class Service:
                     self.synth = roadstate.FIELD
             except ImportError:
                 pass
+        self.override = dict(OVERRIDE_REAL)      # (the Winter page's levels, set_override)
         self.table_changes = 0
         self.places_left = 0
         self.cover = (cover if cover is not None else _snowcover()) if self.winter else None
@@ -334,9 +422,9 @@ class Service:
     def provider(self, south, west, north, east):
         """snowcover's provider: the last table as a uniform Field (None while there is none or no cover in it); with
         the snow field (local weather S1), its cells' tables."""
-        if self.field is not None:
+        if self.field is not None and not self.depth_fixed():
             return self.field.provider(south, west, north, east)
-        return self.field_of(self.table)
+        return self.field_of(self.table)        # (a fixed Snow depth is the same everywhere)
 
     def field_of(self, t):
         """A shared table (rows, road, ice) as the provider's uniform Field (None: none, or nothing white in it)."""
@@ -392,7 +480,7 @@ class Service:
                          table_change(old, self.table, old_view, view))
             s = conn.s
             # (no snow before and after: nothing drawn changes; the snow field draws its own tables)
-            if drawn and self.field is None and hasattr(s, "snow_changed"):
+            if drawn and (self.field is None or self.depth_fixed()) and hasattr(s, "snow_changed"):
                 Service._changed(self, s, old, self.table)
             for c in list(getattr(s, "connections", ()) or ()):
                 c.send({"type": "snow", "snow": dict(view)})
@@ -437,7 +525,7 @@ class Service:
         changed are drawn again (Server.snow_changed with the field before and after and the changed cells: only the
         textures whose look changed, at the live retexture's pace). arrived: a teleport (the new place's ring at once)."""
         f = self.field
-        if f is None or self.field_busy or not (arrived or f.due(lat, lon)):
+        if f is None or self.field_busy or self.depth_fixed() or not (arrived or f.due(lat, lon)):
             return
         self.field_busy = True
         loop, server = conn.loop, conn.s
@@ -481,6 +569,9 @@ class Service:
 
     @staticmethod
     def _global_road_clients(server):
+        svc = getattr(server, "snow", None)
+        if svc is not None and getattr(svc, "roads_fixed", lambda: False)():
+            return True             # (the Winter page's road / ice level: the server's one state everywhere)
         return getattr(server, "roadstate", None) is None or any(
             getattr(c, "road_geo", False) and not getattr(c, "road_patch", False)
             for c in getattr(server, "connections", ()))
@@ -500,6 +591,30 @@ class Service:
         if changed and hasattr(conn.s, "snow_roads_changed"):
             conn.s.snow_roads_changed()
         return changed
+
+    def set_override(self, opts):
+        """The Winter page's levels (the message winter_opts: depth, road, ice; unknown values are 'real'):
+        True when they changed (the caller has every state computed again: earthd)."""
+        if isinstance(opts, dict):
+            new = {k: (str(opts.get(k)) if str(opts.get(k)) in OVERRIDE_VALUES[k] else "real") for k in OVERRIDE_REAL}
+        else:
+            new = dict(OVERRIDE_REAL)
+        with self.lock:
+            changed = new != self.override
+            self.override = new
+        if changed:
+            log.info("winter levels: %s", ", ".join(f"{k} {v}" for k, v in new.items()))
+        return changed
+
+    def depth_fixed(self):
+        """Is the ground's snow depth set on the Winter page? The photos then take this service's one
+        table everywhere, not the snow field's tables by cell (Local snow), and the field's rings wait."""
+        return self.override.get("depth", "real") != "real"
+
+    def roads_fixed(self):
+        """Are the roads' snow or ice set on the Winter page (not 'real')? The road skins then take the
+        server's one state, not the local road state's per tile (earthd wear_arg)."""
+        return self.override.get("road", "real") != "real" or self.override.get("ice", "real") != "real"
 
     def key(self, lat, lon, now):
         return weather.cell(lat, lon) + (int(now // 3600),)
@@ -585,14 +700,20 @@ class Service:
         """The snowstate message at (lat, lon) with the ground z_site m above sea level (raw: see message; it gets the
         site too, and the cell's relief for the band table)."""
         if self.mode in PRESETS:
-            return preset_message(self.mode, lat, lon, prev_bin, raw=raw, prev_banks=self.bank_bins)
+            msg = preset_message(self.mode, lat, lon, prev_bin, raw=raw, prev_banks=self.bank_bins,
+                                 override=self.override)
+            if self.roads_fixed():
+                msg["roadsFixed"] = True
+            return msg
         if self.synth is not None:
             return self._synth_message(lat, lon, z_site, prev_bin, raw)
         recs, times, z_cell, clat, clon = self.forcing(lat, lon)
         now = self.clock()
         i = hour_index(times, now)
         msg = message(recs, i, times[i], clat, clon, z_site, z_cell, regime_at(lat, lon), prev_bin, raw=raw,
-                      winter=self.winter, prev_banks=self.bank_bins)
+                      winter=self.winter, prev_banks=self.bank_bins, override=self.override)
+        if self.roads_fixed():
+            msg["roadsFixed"] = True        # (the mod writes the per-class road materials, local road state or not)
         if raw is not None:
             raw["site"] = (float(lat), float(lon), int(z_site))
             if self.winter and self.cover is not None:

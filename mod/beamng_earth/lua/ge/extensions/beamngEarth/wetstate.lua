@@ -51,7 +51,7 @@ M.RESEED_M = 25000          -- a real history seeds again after a move this far 
 -- ET0 (um/h) when the weather has none (presets, an old server): by the weather code
 M.ET0_CLEAR, M.ET0_CLOUDY, M.ET0_OVERCAST, M.ET0_WET = 250, 150, 80, 20
 -- W1's road conditions under which no water is drawn (packed snow, ice: D17)
-M.FROZEN = { packed = true, packed_icy = true, ice = true, black_ice = true, wet_ice = true, frost = true, dusting = true,
+M.FROZEN = { packed = true, packed_icy = true, icy_spots = true, ice = true, black_ice = true, wet_ice = true, frost = true, dusting = true,
   loose = true }
 M.FREEZE_C = 0              -- liquid rain only above this (the air shown)
 

@@ -238,7 +238,9 @@ end
 local lastLook = nil
 function M.onState(msg)
   if type(msg) ~= 'table' or type(msg.look) ~= 'table' then return 0 end
-  if M.localMode then return 0 end        -- (the local road state: its skins use the level materials, never written)
+  -- (the local road state: its skins use the level materials, never written; unless the Winter page fixes
+  -- the roads' snow or ice: the server then builds every skin on its one state, the per-class materials)
+  if M.localMode and msg.roadsFixed ~= true then return 0 end
   lastLook = msg.look
   return M.apply(msg.look)
 end

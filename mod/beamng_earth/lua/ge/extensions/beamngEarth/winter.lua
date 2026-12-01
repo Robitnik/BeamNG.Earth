@@ -51,6 +51,8 @@ M.SLOTS = {
   loose      = { 0.38, 0.33, 0.6, 2.5, 0, 'SNOW', true },
   packed     = { 0.27, 0.24, 0.55, 2.0, 0, 'SNOW' },
   packed_icy = { 0.17, 0.13, 0.3, 1.0, 0, 'ICE' },
+  -- a glaze too thin to cover the pavement: patches of ice on bare asphalt, about half a tyre on each
+  icy_spots  = { 0.50, 0.42, 0.1, 2.5, 0, 'ASPHALT' },
 }
 M.GRIT = { 0.25, 0.22 }      -- gritted ice / packed ice: at least this (Nordic minor roads)
 M.ICE_WARM, M.ICE_COLD = { -1, 0.08 }, { -15, 0.22 }    -- ice by pavement temperature: most slippery near 0 degC
@@ -101,10 +103,10 @@ M.GROUND = { { 0.55, 0.45, 0.4 }, { 0.45, 0.38, 0.6 }, { 0.40, 0.35, 0.65 }, { 0
 M.FLUID = { density = 300, k = 800, n = 0.45, shear = 3000 }   -- the snow layer's resistance (P6 used 400 / 1200 / 7000)
 -- The AI's speed in our speed cap (speeding.lua) per condition (plan 4.4: ~0.8 packed snow, 0.65 ice)
 M.SPEED = { dry = 1, damp = 1, wet = 0.95, salt_wet = 0.92, frost = 0.8, black_ice = 0.65, ice = 0.65, wet_ice = 0.6,
-  slush = 0.75, dusting = 0.85, loose = 0.75, packed = 0.8, packed_icy = 0.7 }
+  slush = 0.75, dusting = 0.85, loose = 0.75, packed = 0.8, packed_icy = 0.7, icy_spots = 0.8 }
 M.LABEL = { dry = 'Dry road', damp = 'Damp road', wet = 'Wet road', salt_wet = 'Wet, salted', frost = 'Frost',
   black_ice = 'Black ice', ice = 'Ice', wet_ice = 'Wet ice', slush = 'Slush', dusting = 'Dusting of snow',
-  loose = 'Loose snow', packed = 'Packed snow', packed_icy = 'Icy packed snow' }
+  loose = 'Loose snow', packed = 'Packed snow', packed_icy = 'Icy packed snow', icy_spots = 'Icy patches' }
 
 local state = nil            -- the last snowstate
 local shown = nil            -- the weather shown's road condition (wetlook.lua setShown): 'damp' / 'wet' or nil
@@ -138,6 +140,33 @@ function M.iceFriction(tc)
   return s, 0.8 * s
 end
 
+-- The settings page's Winter > Slipperiness, 0..1: 1 = the calibrated slots above (an all-season tyre, the
+-- CALIBRATION notes), 0 = the dry road's grip. Between, geometric: mu = slot * (dry / slot) ^ (1 - k), which keeps
+-- the ratios of a winter tyre over an all-season one that VTI's measurements give (packed snow ~1.45x, ice ~1.9x): at
+-- 0.7 packed snow 0.40, ice (-5 degC) 0.21, black ice 0.30, wet ice 0.15. The wet-film slots (dry .. salt_wet: the
+-- weather's wet roads) stay as calibrated.
+M.GRIP_K = 0.7
+M.GRIP_DRY = 0.96            -- the dry reference (ASPHALT_OLD's static friction)
+M.GROUND_DRY = 0.80          -- the open ground's dry reference (grass, dirt)
+M.FROZEN_SLOT = { frost = true, black_ice = true, ice = true, wet_ice = true, slush = true, dusting = true, loose = true,
+  packed = true, packed_icy = true, icy_spots = true }
+
+-- Pure: static, sliding friction (st, sl) moved toward the dry reference by the slipperiness k (0..1).
+function M.slippery(st, sl, dry, k)
+  k = math.max(0, math.min(1, tonumber(k) or 1))
+  if k >= 1 or st >= dry or st <= 0 then return st, sl end
+  local st2 = st * (dry / st) ^ (1 - k)
+  return st2, sl * st2 / st
+end
+
+function M.setGripScale(pct)
+  local k = math.max(0, math.min(100, tonumber(pct) or 70)) / 100
+  if k == M.GRIP_K then return false end
+  M.GRIP_K = k
+  if M._live and M._live() then M.apply() M._refresh() end
+  return true
+end
+
 -- Pure: the slot values {static, sliding, rough, stribeck, hydro, ctype, depth} of a road row
 -- {cond, depthMm, tempC, edgeCond, edgeMm, grit, track}, the depth capped at cap (m); nil = stock.
 function M.roadValues(row, cap)
@@ -150,31 +179,59 @@ function M.roadValues(row, cap)
   if row[6] == 1 and (cond == 'ice' or cond == 'black_ice' or cond == 'packed_icy' or cond == 'packed') then
     st, sl = math.max(st, M.GRIT[1]), math.max(sl, M.GRIT[2])
   end
+  if M.FROZEN_SLOT[cond] then st, sl = M.slippery(st, sl, M.GRIP_DRY, M.GRIP_K) end
   local depth = s[7] and math.min(cap, (tonumber(row[2]) or 0) / 1000) or 0
   return { st, sl, s[3], s[4], s[5], s[6], depth }
 end
 
--- Pure: the open ground's values from the snowstate ground [depthMm, bin, cover, wet, crust, swe, age]; nil = stock.
--- Sinkage, not depth (plan 4.2): fresh snow lets a wheel down ~80 % of it, a crust halves that.
+-- Pure: the SNOW's part of the open ground from the snowstate ground [depthMm, bin, cover, wet, crust, swe, age]:
+-- { static, sliding, roughness, stribeck, hydro, 'SNOW', sinkage m, weight 0..1 }, or nil (stock: under GROUND_MIN_MM).
+-- Each open-ground model then blends its OWN stock values with it by the weight (blendGround; a player's report,
+-- 2026-11-30: "the slipperiness works everywhere, on dirt and grass too": before, any dusting set one snow value on
+-- grass, dirt, sand, mud, gravel and rock alike, and took their own softness away). The weight grows with the depth,
+-- d / (d + GROUND_D0_MM): a tyre reaches through a thin cover to the ground under it (1 cm 0.25, 3 cm 0.5, 15 cm
+-- 0.83). Sinkage, not depth (plan 4.2): fresh snow lets a wheel down ~80 % of it from D3 (5 cm), a crust halves that.
+M.GROUND_MIN_MM = 5          -- under this (a dusting, frost on the grass): the ground's own grip
+M.GROUND_D0_MM = 30          -- the depth at which the snow carries half the grip
 function M.groundValues(g, cap)
   if type(g) ~= 'table' then return nil end
+  local mm = tonumber(g[1]) or 0
   local bin = tonumber(g[2]) or 0
-  if bin < 1 then return nil end
+  if bin < 1 or mm < M.GROUND_MIN_MM then return nil end
   local v = M.GROUND[math.min(bin, #M.GROUND)]
   local depth = 0
   if bin >= 3 then
-    depth = (tonumber(g[1]) or 0) / 1000 * 0.8
+    depth = mm / 1000 * 0.8
     if g[5] == 1 then depth = depth * 0.5 end
     depth = math.min(cap, depth)
   end
   local st, sl = v[1], v[2]
   if g[5] == 1 then st, sl = st * 0.85, sl * 0.85 end    -- (an icy crust)
-  return { st, sl, v[3], 2.5, 0, 'SNOW', depth }
+  return { st, sl, v[3], 2.5, 0, 'SNOW', depth, mm / (mm + M.GROUND_D0_MM) }
+end
+
+-- Pure: one open-ground model's values: its stock (st0, sl0, rough0, depth0: the cdata's) blended with the snow's
+-- part gv (groundValues) by its weight; the snow's part eased by the Slipperiness toward the ground's own grip; never
+-- grippier than the ground itself; the ground's own softness (grass, sand, mud) kept under a cover shallower than it.
+-- The collision type (particles, tyre sound) is the snow's once it carries half the grip. nil: stock.
+function M.blendGround(st0, sl0, rough0, depth0, gv)
+  if not gv then return nil end
+  st0, sl0, rough0, depth0 = tonumber(st0) or M.GROUND_DRY, tonumber(sl0) or M.GROUND_DRY, tonumber(rough0) or 0,
+    tonumber(depth0) or 0
+  local w = math.max(0, math.min(1, gv[8] or 1))
+  local sst, ssl = M.slippery(gv[1], gv[2], st0, M.GRIP_K)
+  local st = math.min(st0, st0 * (1 - w) + sst * w)
+  local sl = math.min(sl0, sl0 * (1 - w) + ssl * w)
+  local rough = rough0 * (1 - w) + gv[3] * w
+  local snowDepth = gv[7] or 0
+  return { st, sl, rough, gv[4], gv[5], w >= 0.5 and 'SNOW' or nil, math.max(depth0, snowDepth),
+    snowDepth > depth0 }
 end
 
 local function sig(v)
   if not v then return 'stock' end
-  return string.format('%.3f/%.3f/%.2f/%.2f/%.4f/%s/%.3f', v[1], v[2], v[3], v[4], v[5], v[6], v[7])
+  return string.format('%.3f/%.3f/%.2f/%.2f/%.4f/%s/%.3f/%s', v[1], v[2], v[3], v[4], v[5], tostring(v[6]), v[7],
+    tostring(v[8]))
 end
 
 local function ctypeId(name)
@@ -205,10 +262,11 @@ local function setModel(gms, name, v)
       end
       gm.staticFrictionCoefficient, gm.slidingFrictionCoefficient = v[1], v[2]
       gm.roughnessCoefficient, gm.stribeckVelocity, gm.hydrodynamicFriction = v[3], v[4], v[5]
-      local id = ctypeId(v[6])
+      local id = v[6] and ctypeId(v[6]) or nil
       if id then gm.collisiontype = id end
       gm.defaultDepth = v[7] or 0
-      if (v[7] or 0) > 0 then
+      -- (v[8] false: an open-ground model's own softness kept, not the snow's: blendGround)
+      if (v[7] or 0) > 0 and v[8] ~= false then
         gm.fluidDensity, gm.flowConsistencyIndex = M.FLUID.density, M.FLUID.k
         gm.flowBehaviorIndex, gm.shearStrength = M.FLUID.n, M.FLUID.shear
       end
@@ -306,7 +364,14 @@ function M.apply()
   local g = (not forced) and state and state.ground or nil
   for _, name in ipairs(M.OPEN) do
     local cap = M.TERRAIN_ONLY[name] and M.TERRAIN_DEPTH_MAX or M.MESH_DEPTH_MAX
-    if setModel(gms, name, M.groundValues(g, cap)) then n = n + 1 end
+    local h, v = gms[name], nil
+    local gv = M.groundValues(g, cap)
+    if gv and h and h.cdata then
+      local c = h.cdata
+      v = M.blendGround(c.staticFrictionCoefficient, c.slidingFrictionCoefficient, c.roughnessCoefficient,
+        math.min(cap, tonumber(c.defaultDepth) or 0), gv)
+    end
+    if setModel(gms, name, v) then n = n + 1 end
   end
   if n > 0 then M.applies = M.applies + 1 end
   return n
@@ -348,7 +413,9 @@ function M.readout() return readoutText end
 -- The AI's speed factor (speeding.lua) for the road under the player.
 function M.speedFactor()
   local road = rows()
-  return type(road) == 'table' and M.SPEED[road[1]] or 1
+  local f = type(road) == 'table' and M.SPEED[road[1]] or 1
+  if type(road) == 'table' and M.FROZEN_SLOT[road[1]] then f = 1 - (1 - f) * M.GRIP_K end   -- 
+  return f
 end
 
 -- The AI's winter margins (plan 4.4). The stock AI plans its braking and cornering from obj:getStaticFrictionCoef()
@@ -485,7 +552,8 @@ function M.vehicleFlags(road, deck, ground)
       if M.WET_RANK[r[1]] and M.WET_RANK[r[1]] > 0 then wet = true end
     end
   end
-  if M.groundValues(ground, 0) then abs = true end        -- (snow on the open ground: its slot is 'SNOW')
+  local gv = M.groundValues(ground, 0)
+  if gv and gv[8] >= 0.5 then abs = true end             -- (snow carrying the open ground's grip: 'SNOW')
   return M.ABS_FIX and abs or false, M.WET_SPEED and wet or false
 end
 
@@ -537,11 +605,46 @@ function M.syncVehicles(now, off)
   return n
 end
 
+-- A warning when the road turns icy (a player's report, 2026-11-30: "the road looks clean but drives unreal"): a
+-- toast at each change to an icy condition of the road under the car or its bridges, at most once a WARN_S.
+M.WARN_S = 60
+M.WARN_ICE = { black_ice = 'ice', ice = 'ice', wet_ice = 'ice', icy_spots = 'ice', packed_icy = 'ice', frost = 'frost' }
+local warnKey, warnAt = nil, -math.huge
+
+-- Pure: the warning's kind for the road and deck rows ('ice', 'frost', 'bridge') or nil.
+function M.warnFor(road, deck)
+  local r = type(road) == 'table' and M.WARN_ICE[road[1]] or nil
+  if r then return r end
+  if type(deck) == 'table' and M.WARN_ICE[deck[1]] == 'ice' then return 'bridge' end
+  return nil
+end
+
+local function warn(road, deck)
+  local k = M.warnFor(road, deck)
+  if k == warnKey then return end
+  warnKey = k
+  if not k or clock - warnAt < M.WARN_S then return end
+  warnAt = clock
+  local text = k == 'frost' and 'Frost on the road' or k == 'bridge' and 'Icy bridge' or 'Ice on the road!'
+  local gh = rawget(_G, 'guihooks')
+  if gh and gh.trigger then pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = 'BeamNG.Earth', msg = text }) end
+end
+
 local function refreshReadout()
   local road, deck = rows()
   readoutText = M.composeReadout(road, deck, state and state.ground)
+  if state or forced then warn(road, deck) end
   if (state or forced or shown) and M._aggression then M._aggression(M.AI_MARGINS and M.speedFactor() < 0.9) end
   M.syncVehicles(clock)
+end
+M._refresh = refreshReadout
+M._live = function() return state ~= nil or forced ~= nil or shown ~= nil end
+
+-- the saved Slipperiness at load (settings.lua applies later changes through setGripScale)
+do
+  local st = rawget(_G, 'beamngEarth_settings')
+  local ok, v = pcall(function() return st and st.get and st.get('winterGrip') end)
+  if ok and tonumber(v) then M.GRIP_K = math.max(0, math.min(100, tonumber(v))) / 100 end
 end
 
 -- The other modules' hooks (only once winter runs): the AI's speed factor, the status bar's readout.

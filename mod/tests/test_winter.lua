@@ -44,6 +44,9 @@ package.loaded['beamngEarth/navgraph'] = { speedProfileAt = function() return ro
 local speeding = require('beamngEarth/speeding')
 local statusbar = require('beamngEarth/statusbar')
 local W = require('beamngEarth/winter')
+-- the calibration's checks below at the calibrated slots (Slipperiness 100 %); its own checks at the end
+local GRIP_DEFAULT = W.GRIP_K
+W.GRIP_K = 1
 
 local function byName()
   local out = {}
@@ -374,5 +377,52 @@ k = #vsent
 W.syncVehicles(100)
 T.check(#vsent == k, 'all told off: idle')
 _G.getAllVehicles = nil
+
+-- Slipperiness: geometric toward the dry road; wet-film slots untouched; the default 70 %
+T.check(GRIP_DEFAULT == 0.7, 'Slipperiness defaults to 70 %')
+do
+  local st, sl = W.slippery(0.27, 0.24, 0.96, 0.7)
+  T.near(st, 0.27 * (0.96 / 0.27) ^ 0.3, 1e-9, 'packed at 70 %')
+  T.check(st > 0.38 and st < 0.42, 'packed at 70 % ~0.40 (winter tyre, VTI): ' .. st)
+  T.near(sl / st, 0.24 / 0.27, 1e-9, 'sliding keeps its share of static')
+  T.check(select(1, W.slippery(0.27, 0.24, 0.96, 1)) == 0.27, '100 %: the calibrated slot')
+  T.near(select(1, W.slippery(0.27, 0.24, 0.96, 0)), 0.96, 1e-9, '0 %: the dry grip')
+  W.GRIP_K = 0.7
+  local wet = W.roadValues({ 'wet', 0, 5, 'wet', 0, 0, 1 }, 0.2)
+  T.check(wet[1] == W.SLOTS.wet[1], 'wet road: as calibrated whatever the slipperiness')
+  local ice = W.roadValues({ 'black_ice', 0, -3, 'black_ice', 0, 0, 1 }, 0.2)
+  T.check(ice[1] > 0.28 and ice[1] < 0.32, 'black ice at 70 % ~0.30: ' .. ice[1])
+  local spots = W.roadValues({ 'icy_spots', 0, -2, 'dry', 0, 0, 1 }, 0.2)
+  T.check(spots and spots[1] > W.SLOTS.icy_spots[1], 'icy patches: a slot, eased at 70 %')
+  T.check(W.composeReadout({ 'icy_spots', 0, -2, 'dry', 0, 0, 1 }, nil, nil):find('Icy patches') ~= nil, 'icy patches readout')
+  W.GRIP_K = 1
+end
+
+-- the icy-road warning's kind
+T.check(W.warnFor({ 'black_ice' }, nil) == 'ice' and W.warnFor({ 'frost' }, nil) == 'frost', 'warn: ice, frost')
+T.check(W.warnFor({ 'dry' }, { 'packed_icy' }) == 'bridge' and W.warnFor({ 'wet' }, { 'wet' }) == nil, 'warn: bridge, none')
+
+-- the open ground: each model blends its own stock grip with the snow by the depth
+do
+  W.GRIP_K = 1
+  T.check(W.groundValues({ 3, 1, 1, 0, 0, 0, 5 }, 0.2) == nil, '3 mm on the ground: every surface its own grip')
+  local thin = W.groundValues({ 10, 2, 4, 0, 0, 1, 5 }, 0.2)
+  local deep = W.groundValues({ 150, 4, 8, 0, 0, 20, 5 }, 0.2)
+  T.near(thin[8], 10 / 40, 1e-9, '1 cm: the snow carries a quarter')
+  T.check(deep[8] > 0.8, '15 cm: the snow carries most')
+  -- grass (stock 0.61 / 0.65, rough 0.43, depth 0.05), sand (0.60 / 0.60, 0.5, 0.1), rock (0.93 / 0.65)
+  local g1 = W.blendGround(0.61, 0.65, 0.43, 0.05, thin)
+  T.check(g1[1] > 0.55 and g1[1] <= 0.61 and g1[2] <= 0.65, '1 cm on grass: nearly its own grip: ' .. g1[1])
+  T.check(g1[6] == nil and g1[7] == 0.05 and g1[8] == false, '1 cm on grass: its own particles and softness')
+  local rock = W.blendGround(0.93, 0.65, 0.15, 0, thin)
+  T.check(rock[1] > g1[1], 'rock under 1 cm keeps more grip than grass')
+  local g15 = W.blendGround(0.61, 0.65, 0.43, 0.05, deep)
+  T.check(g15[6] == 'SNOW' and g15[1] < g1[1] and g15[7] > 0.05 and g15[8] == true, '15 cm: snow grip, particles, sinkage')
+  local mud = W.blendGround(0.30, 0.30, 0.5, 0.15, thin)
+  T.check(mud[1] <= 0.30 and mud[2] <= 0.30, 'never grippier than the ground itself')
+  W.GRIP_K = 0
+  T.near(W.blendGround(0.61, 0.65, 0.43, 0.05, deep)[1], 0.61, 1e-9, 'slipperiness 0: the ground as it is')
+  W.GRIP_K = 1
+end
 
 T.done('test_winter')

@@ -214,8 +214,12 @@ pub fn look(roads: &[RoadOut], depth: i64, cover: i64, age_h: i64, crust: bool, 
         l.shares[k] = zone_shares(r.cond, r.track, r.edge_cond);
         let b = roads.get(CLASSES + k).copied().unwrap_or(r);
         l.deck_shares[k] = zone_shares(b.cond, b.track, b.edge_cond);
-        l.marking[k] = marking_vis(&l.shares[k], c);
-        l.deck_cover[k] = l.deck_shares[k][Z_LANE] * c * 1000 / 64;
+        // a road's or deck's own snow counts where it lies deeper than the ground's (a bridge keeping its
+        // packed snow over a thin ground cover read near clean while its grip was packed snow's: Broumov 2026-11-30)
+        let cr = c.max(snow::cover(r.depth).clamp(0, 8));
+        let cd = c.max(snow::cover(b.depth).clamp(0, 8));
+        l.marking[k] = marking_vis(&l.shares[k], cr);
+        l.deck_cover[k] = l.deck_shares[k][Z_LANE] * cd * 1000 / 64;
         let banks = if snow::plowed_class(regime, k) { r.banks } else { 0 };
         let prev = prev_banks.get(k).copied().unwrap_or(-1);
         l.bank_bin[k] = if c == 0 { 0 } else { bank_bin(bank_height_mm(banks, k), prev) };
@@ -1216,5 +1220,16 @@ mod tests {
         assert_eq!(l.bank_bin[4], 0); // P4 never plowed
         assert_eq!(l.dirt[0], 1); // salted, a day old: grey
         assert_eq!(l.walks[0][0], W_SHOVELLED);
+    }
+
+    #[test]
+    fn a_snowy_deck_shows_over_a_thin_ground_cover() {
+        // 3 mm on the ground (cover 2), a residential bridge keeping 2 cm of packed snow: white, not 19 %
+        let mut roads = vec![RoadOut::default(); 2 * CLASSES];
+        roads[CLASSES + 3] = RoadOut { cond: snow::PACKED, depth: 200, edge_cond: snow::LOOSE, track: 500,
+                                       ..Default::default() };
+        let l = look(&roads, 30, 2, 70, false, -200, 3, &[-1; 5]);
+        assert!(l.deck_cover[3] >= 500, "{:?}", l.deck_cover);
+        assert_eq!(l.deck_cover[2], 0, "a bare deck stays bare");
     }
 }

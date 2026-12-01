@@ -43,7 +43,7 @@ pub const HYST_WALK: i64 = 0;
 /// A tile's slope (rise over run, permille) below which it is flat for the aspect.
 pub const FLAT_PERMILLE: i64 = 50;
 /// The wetness (permille) of each road condition (snow.rs CONDITION_NAMES order; the mod's wetlook.CONDITION_WET).
-pub const COND_WET: [i64; 13] = [0, 350, 800, 800, 150, 500, 400, 900, 1000, 300, 200, 200, 300];
+pub const COND_WET: [i64; 14] = [0, 350, 800, 800, 150, 500, 400, 900, 1000, 300, 200, 200, 300, 350];
 
 /// The level of v among three ascending edges, held at prev unless v is hyst past the edge it crosses (prev < 0:
 /// none yet).
@@ -87,7 +87,7 @@ pub fn bare(levels: &[i64]) -> bool {
 
 /// The wetness of road rows (P0..P4) in WET_STEPS: the wettest class's (a tile holds several).
 pub fn wet16(roads: &[RoadOut]) -> i64 {
-    let w = roads.iter().take(CLASSES).map(|r| COND_WET[(r.cond as usize).min(12)]).max().unwrap_or(0);
+    let w = roads.iter().take(CLASSES).map(|r| COND_WET[(r.cond as usize).min(COND_WET.len() - 1)]).max().unwrap_or(0);
     (w * WET_STEPS + 500) / 1000
 }
 

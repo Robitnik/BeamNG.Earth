@@ -8051,6 +8051,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 678 is reserved for D2 T1/T2 (class12 Mapterhorn source classes, branch d2-t12-sources); it is not on dev yet.
     // 679 (snowpack.rs, the planet snow pack's format: decode, replay, canonical encoder). It was first claimed as 676
     // (675 and 676 went to deckpieces and meshtrim on dev). snowpack::py::register is the one call at the 655 block above.
-    m.add("VERSION", 679)?;
+    m.add("VERSION", 680)?;
     Ok(())
 }

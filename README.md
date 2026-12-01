@@ -188,6 +188,14 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   off, rain visibility, the real clouds, fog, wind and rain each on or off, and a limit on how thick fog gets. Rain
   and snow stop in tunnels, parking structures and under bridges, rain thickens the air and turns the fog grey, and
   traffic turns its headlights on and slows down in rain, snow and fog.
+- **Winter page**: the Winter, Local snow and Local road state switches (described with the Experimental page below),
+  and with Winter on each level Real or fixed: **Snowfall** (none, light, medium, heavy: it always snows that hard),
+  **Snow depth** on the ground (none, 1, 2, 3, 5, 10, 20 or 30 cm), **Snow on the roads** (clear, wet tracks, packed,
+  covered; main roads stay a little cleaner) and **Ice on the roads** (none, patches on bridges and quiet streets,
+  partial, everywhere). A fixed level is applied to the server's snow state itself, so the ground photos, the road
+  look and the grip agree. **Slipperiness** (70 % by default, about winter tyres; 100 % the measured all-season
+  values; 0 % dry grip) scales the grip of snow and ice, for traffic too. Snow on grass, dirt, sand and rock is blended
+  with the surface's own grip by its depth (under 5 mm none). A warning shows when the road under you turns icy.
 - **Storms**: lightning flashes and bolts with thunder delayed by the distance (the same strikes for everyone with the
   same weather in multiplayer), darker light under storm clouds, optional lit rain streaks around you, a wet look on streets,
   sidewalks, markings, bridges and buildings, puddles that fill in the low spots, along kerbs and in worn wheel ruts and

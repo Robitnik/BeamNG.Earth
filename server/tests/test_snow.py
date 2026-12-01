@@ -27,7 +27,7 @@ ICY = ("ice", "black_ice", "wet_ice", "frost")
 # snow.rs selftest(seed 1, 10,000 records): Linux (rustc, the .so) and Windows (the same file cross-built, run under
 # Wine) gave this number (~/bnge-tests/winter/w1/snowdet/build_win.sh); a kernel change that is meant to change the
 # state changes it too: run the harness on both, then update it here
-SELFTEST_1_10000 = 0xA84BF5DBABA3307A   # (656: the road water film cap, evaporation, black ice from 0.05 mm: grip pass 2)
+SELFTEST_1_10000 = 0x454EC6213028DAA3   # (680: ice and thin packed snow worn, preventive salt and grit, icy_spots; Windows only, Linux not checked yet. 656: 0xA84BF5DBABA3307A)
 
 NATIVE = getattr(fast._ef, "VERSION", 0) >= snow.NATIVE if fast._ef is not None else False
 
@@ -46,7 +46,7 @@ class KernelTest(unittest.TestCase):
         names = fast._ef.snow_conditions()
         self.assertEqual(names[0], "dry")
         self.assertIn("black_ice", names)
-        self.assertEqual(len(names), 13)
+        self.assertEqual(len(names), 14)       # (icy_spots)
         self.assertEqual([fast._ef.snow_regime(k) for k in (1, 15, 25, 26, 27, 30)], [0, 1, 2, 3, 4, 4])
 
     def test_band_read(self):
@@ -389,6 +389,78 @@ class OffTest(unittest.TestCase):
         for k in ("BNE_WINTER", "BNE_WET_ROADS"):
             self.assertIn(k, revisit.NOT_SWITCHES)
             self.assertFalse(revisit.keyed_env(k))
+
+
+class OverrideTest(unittest.TestCase):
+    """The Winter page's levels over the kernel's outputs (snow.apply_override): the ground, the roads and
+    their decks, the ice; the inputs untouched; set_override's checks. Pure: no kernel."""
+
+    G = [37, 4, 0, 0, 80, 70, 0, 0, 1, 2, -150, -160]           # ~4 mm of old snow: D1, cover 2
+    ROW = [0, 0, -160, 0, 0, 0, 0, 0]                            # dry, -1.6 degC
+
+    def rows(self, cond=0):
+        return [[cond] + self.ROW[1:] for _ in range(10)]
+
+    def test_real_is_untouched(self):
+        g, roads, bands = snow.apply_override(self.G, self.rows(), [[300, 37, 37, 37, 70]], snow.OVERRIDE_REAL)
+        self.assertEqual(g, self.G)
+        self.assertEqual(roads, self.rows())
+
+    def test_depth_sets_ground_bin_cover_and_bands(self):
+        bands = [[300, 37, 37, 37, 70], [450, 60, 60, 60, 70]]
+        for cm, b, cover in (("0", 0, 0), ("1", 2, 4), ("3", 2, 6), ("5", 3, 8)):
+            g, _, bs = snow.apply_override(self.G, self.rows(), bands, dict(snow.OVERRIDE_REAL, depth=cm))
+            d = int(cm) * 100
+            self.assertEqual((g[0], g[8], g[9]), (d, b, cover), cm)
+            self.assertTrue(all(r[1] == r[2] == r[3] == d for r in bs), cm)
+        self.assertEqual(bands[0][1], 37, "the input bands untouched")
+
+    def test_road_levels_main_roads_cleaner(self):
+        for level in ("tracks", "packed", "covered"):
+            _, roads, _ = snow.apply_override(self.G, self.rows(), [], dict(snow.OVERRIDE_REAL, road=level))
+            depths = [r[1] for r in roads[:5]]
+            self.assertEqual(depths, sorted(depths), f"{level}: P0 no deeper than P4: {depths}")
+            self.assertEqual([r[0] for r in roads[:5]], [r[0] for r in roads[5:]], f"{level}: decks as their class")
+        _, roads, _ = snow.apply_override(self.G, self.rows(snow.BLACK_ICE), [], dict(snow.OVERRIDE_REAL, road="clear"))
+        self.assertTrue(all(r[0] == snow.DRY for r in roads))
+
+    def test_ice_levels(self):
+        def conds(ice, start=snow.DRY, road="real"):
+            _, roads, _ = snow.apply_override(self.G, self.rows(start), [], dict(snow.OVERRIDE_REAL, ice=ice, road=road))
+            return [r[0] for r in roads[:5]], [r[0] for r in roads[5:]], roads
+        road, deck, rows = conds("everywhere")
+        self.assertTrue(all(c == snow.BLACK_ICE for c in road + deck))
+        self.assertTrue(all(r[2] <= -50 for r in rows), "ice: the pavement below freezing")
+        road, deck, _ = conds("spots")
+        self.assertEqual(road, [snow.DRY, snow.DRY, snow.DRY, snow.ICY_SPOTS, snow.ICY_SPOTS])
+        self.assertTrue(all(c == snow.BLACK_ICE for c in deck), "spots: the bridges freeze first")
+        road, deck, _ = conds("partial")
+        self.assertTrue(all(c == snow.ICY_SPOTS for c in road))
+        road, deck, _ = conds("none", snow.BLACK_ICE)
+        self.assertTrue(all(c == snow.DAMP for c in road + deck), "no ice: a frozen film reads damp")
+        road, _, _ = conds("none", snow.PACKED_ICY)
+        self.assertTrue(all(c == snow.PACKED for c in road))
+        road, _, _ = conds("everywhere", road="covered")
+        self.assertIn(snow.LOOSE, road, "loose snow over the ice stays snow")
+
+    def test_set_override(self):
+        svc = snow.Service(fetch=lambda *a: {}, winter=False)
+        self.assertFalse(svc.roads_fixed())
+        self.assertTrue(svc.set_override({"depth": "3", "road": "nonsense", "ice": "spots"}))
+        self.assertEqual(svc.override, {"depth": "3", "road": "real", "ice": "spots"})
+        self.assertTrue(svc.roads_fixed())
+        self.assertFalse(svc.set_override({"depth": "3", "ice": "spots"}), "the same levels: no change")
+        self.assertTrue(svc.set_override(None))
+        self.assertEqual(svc.override, snow.OVERRIDE_REAL)
+
+    def test_condition_codes_match_the_kernel(self):
+        if not NATIVE:
+            self.skipTest("needs the kernel")
+        names = fast._ef.snow_conditions()
+        if "icy_spots" not in names:
+            self.skipTest("an earthfast before")
+        for n in ("dry", "damp", "black_ice", "icy_spots", "packed_icy", "slush", "loose"):
+            self.assertEqual(getattr(snow, n.upper()), names.index(n), n)
 
 
 if __name__ == "__main__":

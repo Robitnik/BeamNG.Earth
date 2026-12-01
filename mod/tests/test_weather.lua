@@ -1201,4 +1201,18 @@ do
   W.setMode('real')
 end
 
+-- the Winter page's Snowfall over the weather shown
+do
+  local W = require('beamngEarth/weather')
+  local m = { code = 3, cover = { low = 20, mid = 0, high = 0 }, rainMmH = 2, snowCmH = 0, visM = 20000, slTempC = 6 }
+  T.check(W.applySnowfall(m, 'real') == m, 'snowfall real: the message as it is')
+  local h = W.applySnowfall(m, 'heavy')
+  T.check(h.snowCmH == 3 and h.rainMmH == 0 and h.cover.low >= 90 and h.visM <= 800 and h.slTempC <= -1,
+    'snowfall heavy: it snows hard under a closed deck')
+  T.check(m.snowCmH == 0 and m.cover.low == 20, 'snowfall: the input untouched')
+  local n = W.applySnowfall({ snowCmH = 1.5, rainMmH = 1 }, 'none')
+  T.check(n.snowCmH == 0 and n.rainMmH == 1, 'snowfall none: no snow, the rain stays')
+  T.check(W.applySnowfall(m, 'light').snowCmH < W.applySnowfall(m, 'medium').snowCmH, 'light under medium')
+end
+
 T.done('test_weather')

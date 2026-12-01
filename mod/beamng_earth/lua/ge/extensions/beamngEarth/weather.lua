@@ -815,6 +815,28 @@ local S
 -- The weather message shown now (nil: none, or Off): a BeamMP server's (its preset; 'real-host': the relayed host
 -- weather, or this player's own real weather when it is the host), else the player's preset at its intensity, else the
 -- real weather with the parts left out cleared, at its intensity.
+-- The Winter page's Snowfall over the weather shown: 'real' as it is; 'none' no snow (rain stays); 'light' /
+-- 'medium' / 'heavy' it always snows that hard (cm/h of new snow, the presets' lightsnow / snow / blizzard rates),
+-- under a closed low deck, at most that visibility, at or below -1 degC; the rain becomes the snow.
+M.SNOWFALL = { light = { 0.3, 8000, 71 }, medium = { 1.2, 3000, 73 }, heavy = { 3.0, 800, 75 } }
+function M.applySnowfall(m, level)
+  if type(m) ~= 'table' or level == nil or level == 'real' then return m end
+  local out = copyDeep(m)
+  if level == 'none' then
+    out.snowCmH = 0
+    return out
+  end
+  local f = M.SNOWFALL[level]
+  if not f then return m end
+  out.snowCmH, out.rainMmH = f[1], 0
+  out.cover = out.cover or {}
+  out.cover.low = math.max(tonumber(out.cover.low) or 0, 90)
+  out.visM = math.min(tonumber(out.visM) or f[2], f[2])
+  out.code = f[3]
+  out.slTempC = math.min(tonumber(out.slTempC) or -1, -1)
+  return out
+end
+
 local function shownMsgOf()
   if mode == 'manual' then return nil end
   if preset then
@@ -822,9 +844,12 @@ local function shownMsgOf()
     if serverHost then return lastMsg end
     return hostMsg
   end
-  if mode == 'preset' then return M.scaleMsg(M.presetMsg(choice.preset) or M.presetMsg('clear'), choice.intensity) end
+  if mode == 'preset' then
+    return M.applySnowfall(M.scaleMsg(M.presetMsg(choice.preset) or M.presetMsg('clear'), choice.intensity),
+      choice.snowfall)
+  end
   if not lastMsg then return nil end
-  return M.scaleMsg(M.filterReal(lastMsg, choice.parts), choice.intensity)
+  return M.applySnowfall(M.scaleMsg(M.filterReal(lastMsg, choice.parts), choice.intensity), choice.snowfall)
 end
 
 -- Pure-ish: the weather as traffic sees it from a shown message (nil: none).
@@ -1968,6 +1993,11 @@ function M.setPresetChoice(name)
   retarget()
   return 'weather preset: ' .. name
 end
+-- the Winter page's Snowfall (applySnowfall)
+function M.setSnowfall(level)
+  choice.snowfall = M.SNOWFALL[level] and level or (level == 'none' and 'none') or 'real'
+  retarget()
+end
 function M.setIntensity(k)
   choice.intensity = clamp(tonumber(k) or 1, 0, M.INTENSITY_MAX)
   retarget()
@@ -2003,6 +2033,7 @@ function M.loadChoices(get)
     if ok then return v end
   end
   if g('weatherPreset') then choice.preset = M.PRESETS[g('weatherPreset')] and g('weatherPreset') or choice.preset end
+  if g('winterSnowfall') ~= nil then choice.snowfall = g('winterSnowfall') end     -- 
   if g('weatherIntensity') ~= nil then choice.intensity = clamp(tonumber(g('weatherIntensity')) or 1, 0, M.INTENSITY_MAX) end
   if g('weatherChange') ~= nil then choice.changeS = math.max(0, tonumber(g('weatherChange')) or M.LERP_S) end
   if g('weatherPrecip') ~= nil then choice.show = g('weatherPrecip') ~= false end
