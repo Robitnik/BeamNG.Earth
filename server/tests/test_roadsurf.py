@@ -165,6 +165,32 @@ class RoadSurfTest(unittest.TestCase):
             self.assertEqual(roadsurf.area_tags(LAT + 1.0, LON, LAT + 1.0001, LON + 1e-4), (), "far away: none")
             self.assertIsNone(roadsurf.measure_cell(key, layer(), []), "judged once: nothing left")
 
+    def test_grey_street_is_never_unpaved(self):
+        # (Suchy Dul, Ledhujska, w29199724: a grey lane between houses the likelihood called unpaved; a street is unpaved
+        # by its colour only, a track keeps the kernel's verdict)
+        self.assertFalse(roadsurf._colourful([390, 121.5, 0.071, 0.022]))
+        self.assertTrue(roadsurf._colourful([300, 103.0, 0.167, 0.068]), "brown")
+        self.assertTrue(roadsurf._colourful([300, 90.0, 0.08, 0.06]), "green")
+        self.assertTrue(roadsurf._colourful([0, float("nan"), float("nan"), float("nan")]), "no numbers: the windows'")
+        real = fast._ef
+
+        class Kernel:
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def road_photo_surface(self, *a):
+                feats, verdict, refs, n = real.road_photo_surface(*a)
+                role = a[5]
+                verdict = np.where((role == 0) | (role == 3), roadsurf.UNPAVED, verdict).astype(verdict.dtype)
+                return feats, verdict, refs, n
+
+        f = layer()
+        key = mapcells.cell_of(LAT, f.lonlat[0, 0])
+        with mock.patch.object(fast, "_ef", Kernel()), mock.patch.object(roadsurf, "NOW", True):
+            got = roadsurf.measure_cell(key, f, [])
+        # (candidates: the grey residential, the tan one, the grey track)
+        self.assertEqual((got["unpaved"], got["unsure"]), (2, 1), "the grey street unsure; the tan one, the track kept")
+
     def test_off(self):
         f = layer()
         key = mapcells.cell_of(LAT, f.lonlat[0, 0])

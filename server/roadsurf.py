@@ -46,7 +46,8 @@ import dnp
 log = logging.getLogger("earthd.roadsurf")
 
 ON = os.environ.get("BNE_ROADSURF", "on").lower() not in ("off", "0", "false")
-FORMAT = 2                  # the store's folder (v2): bump when a verdict would come out otherwise (2: plan 062)
+FORMAT = 3                  # the store's folder (v3): bump when a verdict would come out otherwise (2: plan 062;
+                            # 3: a grey street is not unpaved)
 ZOOM = 17
 CANDIDATE_CLASSES = {"residential", "service", "unclassified", "unknown", "track"}
 PAVED_REF_CLASSES = {"primary", "secondary", "tertiary"}    # (untagged: paved references; motorways and trunks are wider
@@ -82,6 +83,12 @@ GRAV_L = 140.0              # the pale hard track: luma at least (plan 012's rul
 GRAV_SAT = (0.03, 0.12)     # ... saturation between
 GRAV_EXG = 0.03             # ... |excess green| at most
 SOFT_TRACKTYPES = ("grade4", "grade5")      # (almost always ground or grass: unpaved references; never grade1)
+# a road that is not a track is unpaved only by its colour: brown (saturation at least DIRT_SAT) or green (excess
+# green at least DIRT_EXG). A grey one the likelihood calls unpaved (darker and more mottled than the bright paved
+# references: old asphalt, a lane between houses under their roofs, gardens and shadows: Suchy Dul, Ledhujska,
+# w29199724 at 121 / 0.071 / 0.022, a paved street beside it at 117 / 0.070 / 0.018) is unsure: the regional rule
+DIRT_SAT = 0.10
+DIRT_EXG = 0.04
 
 _T0_ENV = "BNGE_ROADSURF_T0"
 NOW = os.environ.get("BNE_ROADSURF_NOW") == "1"
@@ -444,8 +451,11 @@ def measure_cell(key, layer, neighbours=()):
     now = time.time()
     new_v, new_u = {}, {}
     if np_refs >= MIN_REFS and nu_refs >= MIN_REFS:
+        fo = np.asarray(feats_out, np.float64).reshape(len(rows), -1)
         for r, i in enumerate(cand_rows):
             v = int(verdict[r])
+            if v == UNPAVED and rows[r][2] == 0 and not _colourful(fo[r]):
+                v = 0
             fid = str(ids[i])
             if v in (PAVED, UNPAVED, GRAVEL):
                 new_v[fid] = [v, now]
@@ -464,6 +474,14 @@ def measure_cell(key, layer, neighbours=()):
     out["verdict"] = verdict
     out["rows"] = [(str(f.ids[i]), k) for f, i, k in rows]
     return out
+
+
+def _colourful(f):
+    """Whether a road's numbers (road_photo_surface's feats row: samples, luma, saturation, excess green, ...) have the
+    colour of soil or grass (DIRT_SAT / DIRT_EXG), not a grey road's."""
+    if not (f[2] == f[2] and f[3] == f[3]):
+        return True                 # (no whole-road numbers: the windows' vote decided)
+    return bool(f[2] >= DIRT_SAT or f[3] >= DIRT_EXG)
 
 
 def _centre(key):
