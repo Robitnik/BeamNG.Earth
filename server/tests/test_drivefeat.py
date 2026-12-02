@@ -193,6 +193,8 @@ class UnpavedTest(unittest.TestCase):
         self.assertEqual(drivetags.TRACKTYPE_SURFACE["grade1"], "compacted")
         import roads
         self.assertEqual(roads.surface_kind("track", drivetags.TRACKTYPE_SURFACE["grade2"]), "gravel")
+        self.assertEqual(roads.surface_kind("track", drivetags.TRACKTYPE_SURFACE["grade5"]), "dirt",
+                         "grade5: a rutted dirt track, not a meadow strip")
 
 
 class BuilderTest(unittest.TestCase):

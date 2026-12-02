@@ -146,9 +146,11 @@ def ways_of(feats):
 
 # a track's surface where only its tracktype is mapped (BNE_UNPAVED; OpenStreetMap's tracktype: grade1 solid, usually
 # paved or heavily compacted; grade2 mostly solid, gravel; grade3 an even mix of hard and soft; grade4 mostly soft,
-# soil or grass with some hard material; grade5 soft, soil, sand or grass): roads.surface_kind's tokens
+# soil or grass with some hard material; grade5 soft, soil, sand or grass): roads.surface_kind's tokens. grade5 is
+# ground, not grass: on the ground it is two worn ruts with grass between (Suchy Dul 50.52544 16.26888, w172479755),
+# and "grass" draws a strip of meadow with no road in it; a way mapped surface=grass keeps its own value
 TRACKTYPE_SURFACE = {"grade1": "compacted", "grade2": "gravel", "grade3": "unpaved", "grade4": "ground",
-                     "grade5": "grass"}
+                     "grade5": "ground"}
 RULE_KEYS = ("tracktype", "ford", "traffic_calming")
 
 
