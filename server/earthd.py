@@ -5662,6 +5662,9 @@ class Server:
         area = getattr(self, "_roadsurf_area", None)     # (tests hand in a stand-in server)
         if area is not None:
             area(anchor, cx, cy)
+        bays = getattr(self, "_baycheck_area", None)
+        if bays is not None:
+            bays(anchor, cx, cy)
 
     ROADSURF_RESEND_S = 60.0        # s before a cell is handed to roadsurf again (another photo of it: more tiles here)
 
@@ -5691,6 +5694,39 @@ class Server:
             self.road_pool.submit(blockworker.roadsurf_area, lat0, lon0, lat1, lon1)
         except Exception as e:      # (a refinement for the next start: never this one's failure)
             log.debug("road surfaces of the block %s: %s", (anchor.id, cx, cy), e)
+
+    def _baycheck_area(self, anchor, cx, cy):
+        """A block's photo was rendered: the bus stops of the cells under it that may have a bay looked at in the
+        detailed photo (baycheck.py) in a thread of its own (its fetches wait on the hosts' budgets: never a road
+        process's time), nothing waiting on it (the bays are used from the next start). A cell once a run."""
+        import baycheck
+        if not baycheck.ON or self.mapdata is None:
+            return
+        size = self.layout.block * heightmap.SQUARE
+        la, lo, _ = anchor.frame.enu_to_geodetic(np.array([cx - size / 2, cx + size / 2]),
+                                                 np.array([cy - size / 2, cy + size / 2]), np.zeros(2))
+        box = (float(min(la)), float(min(lo)), float(max(la)), float(max(lo)))
+        try:
+            cells = {str(mapcells.cell_of(a, b)) for a in (box[0], box[2]) for b in (box[1], box[3])}
+        except ValueError:
+            return
+        sent = self.__dict__.setdefault("_baycheck_sent", set())
+        if cells <= sent:
+            return
+        sent |= cells
+        pool = self.__dict__.get("_baycheck_pool")
+        if pool is None:
+            pool = self._baycheck_pool = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="baycheck")
+        urban = self.surface.urban if self.surface is not None else None
+        lh = self.left_hand(anchor)
+
+        def run():
+            try:
+                baycheck.measure_area(self.mapdata, self.mapdata.fetcher, box[0], box[1], box[2], box[3], urban, lh)
+            except Exception as e:      # (a refinement for the next start: never this one's failure)
+                log.debug("bus bays of the block %s: %s", (anchor.id, cx, cy), e)
+                sent.difference_update(cells)
+        pool.submit(run)
 
     def _finish_heightmap(self, anchor, cx, cy, info, t0, base=None, urgent=False, lane=None, base_wait=None, ground=False):
         """_finish_heightmap_now; a block the game asked for (urgent) waiting for its photo: urgent work (urgency.py),

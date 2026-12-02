@@ -155,9 +155,13 @@ def digest(cell):
 
 
 def _tags(cells):
-    if not ON:
+    import baycheck
+    if not (ON or baycheck.ON):
         return ()
-    parts = [f"{c}:{d}" for c in sorted(set(map(str, cells))) for d in (digest(c),) if d]
+    cs = sorted(set(map(str, cells)))
+    # (plan 053: the photo's bus bays (baycheck.py) are kept and used as these verdicts are: their digests in the same
+    # tag, so every key that holds the road surfaces holds the bays too)
+    parts = ([f"{c}:{d}" for c in cs for d in (digest(c),) if d] if ON else []) +         [f"{c}:b{d}" for c in cs for d in (baycheck.digest(c),) if d]
     if not parts:
         return ()
     return ("rs" + hashlib.blake2s("|".join(parts).encode(), digest_size=6).hexdigest(),)
@@ -173,7 +177,8 @@ def cell_tags(key):
 def area_tags(lat0, lon0, lat1, lon1):
     """() or (tag,): the verdicts of the cells over the box and one ring round them (a road's home cell can be the
     next one: a cache key's part, road and far tiles)."""
-    if not ON:
+    import baycheck
+    if not (ON or baycheck.ON):
         return ()
     import mapcells
     try:

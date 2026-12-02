@@ -1617,8 +1617,9 @@ def _ground_rules():
 def _surf_tags(frame, x0, y0, x1, y1):
     """() or (tag,): the photo's road surface verdicts this run uses over the box (frame's metres) and round it
     (roadsurf.area_tags): a cached road or far tile made with other road kinds is not this one."""
+    import baycheck
     import roadsurf
-    if not roadsurf.ON:
+    if not (roadsurf.ON or baycheck.ON):
         return ()
     la, lo, _ = frame.enu_to_geodetic(np.array([x0, x1], np.float64), np.array([y0, y1], np.float64), np.zeros(2))
     return roadsurf.area_tags(float(min(la)), float(min(lo)), float(max(la)), float(max(lo)))

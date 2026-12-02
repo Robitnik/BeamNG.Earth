@@ -203,6 +203,9 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
         if drivefeat.ENDS:          # (BNE_ROAD_ENDS: the turning circles' bulbs and passing places as fills: roadends.py)
             import roadends
             entry[2] = entry[2] + roadends.corner_pads(rows, frame)
+        import baycheck
+        if baycheck.ON:             # (plan 053: the bus bays the photo found, as fills beside their roads)
+            entry[2] = entry[2] + baycheck.corner_pads(rows, frame)
         with _LOCK:
             while len(_CACHE) >= CACHE_N:
                 _CACHE.popitem(last=False)

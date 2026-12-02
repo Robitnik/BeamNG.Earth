@@ -3164,6 +3164,18 @@ class _Planner:
                 except Exception as e:      # the roads' own grading rather than none
                     _caught(e)
                     log.debug("grading: road ends of %s: %s: %s", key, type(e).__name__, e)
+            import baycheck
+            if baycheck.ON and plans:
+                # the bus bays the photo found (baycheck.py) held at their roads' heights
+                try:
+                    import roadends
+                    bpads = baycheck.corner_pads(roadends.rows_of(pparts, self.frame), self.frame)
+                    bplans = baycheck.grade(bpads, plans[:len(pspecs)])
+                    plans.extend(bplans)
+                    pclip.extend([True] * len(bplans))
+                except Exception as e:      # the roads' own grading rather than none
+                    _caught(e)
+                    log.debug("grading: bus bays of %s: %s: %s", key, type(e).__name__, e)
             if CORNERS_ON and plans:
                 # the rounded corners of curbless junctions (roadcorners.py): the ground under each graded to its roads'
                 # solved heights (trimmed to the cell's box with the roads' plans below)

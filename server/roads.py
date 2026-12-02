@@ -6751,7 +6751,7 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
     scale = 1.0 if ws is None else np.maximum(drive + (wv - w), 0.5) / max(drive, 0.5)
     if not spec.oneway and spec.lanes and lanes >= 3 and lanes % 2:
         osm = {**(osm or {}), "lanes": lanes}    # keep odd mapped totals in the paint as well as the AI
-    plan = markings.lane_plan(osm, not spec.oneway, drive, lanes, left_hand) \
+    plan = markings.lane_plan(osm, not spec.oneway, drive, lanes, left_hand, unequal=st.centre_3lane) \
         if kind == "paved" and (cls in CENTRE_CLASSES or cls in LANE_CLASSES) else None
     if plan is not None and not spec.oneway and w - parking_width(spec) < st.min_centre_m:
         plan = None                     # (the map's lanes do not widen it: as the count's, too narrow a road has none)
@@ -6790,11 +6790,14 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
                 if st.warning and w < markings.WARNING_BELOW_M:
                     mark("centre", st.centre, lw_, at(off), st.warning)
                 elif st.centre == "line_yellow" or sweden or st is markings.STYLES.get("GB") \
-                        or st is markings.STYLES.get("PL"):      # (P-4: two continuous 0.12 m lines)
+                        or (st.double_white and lanes >= 3) \
+                        or st is markings.STYLES.get("PL"):     # (two lanes: one solid line, UA 1.1 / CZ V 1a; P-4: two continuous 0.12 m lines)
                     for sd in (1, -1):
                         mark("centre", st.centre, lw_, at(off + sd * d))
                 else:
                     mark("centre", st.centre, lw_, at(off))
+            elif how == "solid":                # (a 2+1 road's centre, plan 053: Style.centre_3lane)
+                mark("centre", st.centre, lw_, at(off))
             elif how in ("solid_right", "solid_left"):
                 sd = -1 if how == "solid_right" else 1
                 mark("centre", st.centre, lw_, at(off + sd * d))
@@ -6807,8 +6810,10 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
         # the centre line (MUTCD 3B.01-02, TSRGD / RMS / IISR centre lines): too narrow a road has none; four lanes or
         # more get a solid line (the Americas: double solid yellow), and in the US a town's street a double solid one;
         # otherwise one broken line in the country's colour and town / country pattern
-        solid = lanes >= 4 or (st.double_centre_urban and urban)
-        if solid and (st.centre == "line_yellow" or sweden):
+        # (three lanes: Style.centre_3lane, plan 053: "double" two lines where the style draws white double lines)
+        odd3 = lanes == 3 and st.centre_3lane
+        solid = lanes >= 4 or (st.double_centre_urban and urban) or bool(odd3)
+        if solid and (st.centre == "line_yellow" or sweden or (odd3 == "double" and st.double_white)):
             for side in (1, -1):
                 mark("centre", st.centre, lw_, offset_polyline(pts, side * (st.double_gap + lw_) / 2))
         elif solid:
@@ -15894,6 +15899,25 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         roads, box, not ROADS_IN_GROUND, line_country, left_hand,
         rings={fid for fid, (f, i, sp) in seen.items() if is_ring(f, i)}, no_decal=lot_aisles, exact=wexact)
     chunks.extend(corner_chunks)
+    import baycheck, roadmesh as _rm   # (plan 053: the bus bays the photo found: their surface a mesh of its own, light concrete or
+    for item in baycheck.bay_items(frame, box, margin=0.0):    # asphalt by the floor's colour, and the stop box's lines)
+        inner, outer = item["inner"], item["outer"]
+        mid = inner[len(inner) // 2]
+        if not (wexact[0] <= mid[0] < wexact[2] and wexact[1] <= mid[1] < wexact[3]):
+            continue                    # (each bay by the tile its middle is in)
+        # (a plain surface of its own: the carriageway's texture has its edges drawn on it, which read as a kerb)
+        surf = item["rec"].get("surface")
+        look = {"m": LOOK["cobble"]["m"], "tl": 2.5, "p": 20, "u_m": 2.5} if surf == "cobble" else CONCRETE             if surf == "concrete" or float(item["rec"].get("light") or 0.0) >= baycheck.FLOOR_LIGHT_M else             {"m": _rm.FRONTAGE_ASPHALT, "tl": _rm.FRONTAGE_REPEAT_M, "p": 17}
+        # (a strip of quads, not a fan from one corner: a long bent strip's fan was torn triangles, "pieces of textures")
+        quads = [q for i in range(len(inner) - 1) for q in (inner[i], inner[i + 1], outer[i + 1], outer[i])]
+        chunks.append({"m": look["m"], "w": 0.0, "tl": look["tl"], "p": look["p"], "layer": "bay", "quads": 1,
+                       "u_m": look.get("u_m", 8.0),
+                       "poly": [[round(float(v), 3) for v in q] for q in quads], "n": []})
+        for line in item["marks"]:
+            la, lo, _ = frame.enu_to_geodetic(line[:, 0], line[:, 1], np.zeros(len(line)))
+            _, _, z = frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))
+            chunks.append(_chunk({**EDGE_LINE, "w": baycheck.BOX_LINE_W, "layer": "bay_mark"}, baycheck.BOX_LINE_W,
+                                 np.column_stack((line, z))))
     import rampmerges, roadmarkings
     merge_layouts = rampmerges.ground(frame, cells, urban_fn, widths, left_hand)
     ramp_connections = rampmerges.connections(roads)
@@ -16100,6 +16124,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             exclude=lambda a, b: ((a, b) in straight or rampmerges.related(a, b, merge_layouts)
                                   or rampmerges.continuation(a, spec_of[a], b, spec_of[b], paint_joins))))
     if walks is not None:
+        import baycheck         # (plan 053: the kerb and sidewalk go round the bus bays the photo found)
+        runs_near = baycheck.bend_runs(runs_near, baycheck.frame_bays(frame, near))
         runs_near = join_walk_ends(runs_near, [(p2[:, :2], s2.width / 2) for _, s2, p2, _ in roads]
                                    + list(walk_cuts) + rail_cuts    # (a cut's gap stays open: a driveway, a railway)
                                    + [(mapped[:, :2], 2.9) for _, mapped, _ in mapped_walks])

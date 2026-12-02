@@ -32,6 +32,8 @@ import roadshape as _roadshape
 DRAPE_STEP = 2.0        # m between ribbon cross-sections (the physics block's lattice)
 # Metres above the physics ground, which grading.ROAD_LIFT raises under roads.
 LIFT = {"base": 0.0, "edge": 0.001, "gutter": 0.0015, "mark": 0.002, "frontage": 0.03,
+        # the bus bays (baycheck.py, plan 053): their plain surface over the road's edge decal and gutter, its box's lines over it
+        "bay": 0.004, "bay_mark": 0.006,
         # road wear (roadwear.py): its materials write no depth (roadwear.materials.json), so their order in the mesh,
         # not their height, decides what lies on top: the strips (fade materials) first, the paint over them
         # (2026-11-11, the user: "can we make the road decals even closer to the ground?": 3-3.2 cm -> 1.2-1.4 cm, the

@@ -1,0 +1,8 @@
+{
+  "_doc": "Bus bays the photo cannot read, by hand (baycheck.MANUAL). stop: the stop's id (the infrastructure point baycheck.candidates takes); core: m along the road round the stop in its travel coordinates (as a found bay's); depth, taper (in, out) m; surface: asphalt / concrete / cobble; marks: box / hatch / none. Measured on Mapy.cz's aerial and panorama.",
+  "bays": [
+    {"id": "police-na-babi-hatch", "stop": "9e296fe4-421d-314c-8e7e-f540708b3a4a",
+     "core": [-39.0, -27.0], "depth": 2.8, "taper": [3.0, 2.0], "surface": "cobble", "marks": "hatch",
+     "note": "Police nad Metuji, Na Babi: the cobbled, hatched bay before the crossing, east side (Mapy.cz 50.53631 16.23700)"}
+  ]
+}

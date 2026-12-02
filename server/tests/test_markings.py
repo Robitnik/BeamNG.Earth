@@ -87,6 +87,64 @@ class LanePlanTest(unittest.TestCase):
         self.assertEqual(sorted(set(lk)), [("centre", -0.12), ("centre", 0.12)], "a double solid yellow line")
 
 
+class ThreeLaneCentreTest(unittest.TestCase):
+    """Plan 053: a two-way road of 2 + 1 lanes is never parted by a broken line in Ukraine (ПДР 34: 1.1 / 1.3) or
+    Czechia (Metodika 2+1: a double solid line). I/33 at Vysokov, way 698549255: lanes=3, 2 backward, 1 forward."""
+    LINE = np.array([[0.0, 0, 0], [120.0, 0, 0]])
+    I33 = {"lanes": "3", "lanes:forward": "1", "lanes:backward": "2"}
+
+    def centre(self, country, osm, lanes=3, width=10.5):
+        sp = roads.Spec(width, "paved", False, "primary", False)._replace(lanes=lanes)
+        got = [(round(float(ln[0][1]), 2), bool(lk.get("dash"))) for lk, _, ln in
+               roads.extras(sp, self.LINE, 16.12, country=country, osm=osm) if lk.get("kind") == "centre"]
+        return sorted(set(got))
+
+    def test_plan(self):
+        two_one = {"lanes:forward": "2", "lanes:backward": "1"}
+        self.assertEqual(markings.lane_plan(two_one, True, 9.9, 3, unequal="solid")[0][2], "solid")
+        self.assertIsNone(markings.lane_plan(two_one, True, 9.9, 3)[0][2], "no style rule: as before")
+        self.assertIsNone(markings.lane_plan({**two_one, "overtaking": "yes"}, True, 9.9, 3, unequal="double")[0][2],
+                          "a mapped overtaking tag wins")
+        self.assertEqual(markings.lane_plan({**two_one, "overtaking": "no"}, True, 9.9, 3, unequal="solid")[0][2],
+                         "double")
+        even = markings.lane_plan({"lanes:forward": "2", "lanes:backward": "2"}, True, 13.0, 4, unequal="solid")
+        self.assertIsNone([h for _, r, h in even if r == "centre"][0], "equal directions: unchanged")
+
+    def test_ukraine_one_solid_line(self):
+        got = self.centre("UA", self.I33)
+        self.assertEqual(len(got), 1)
+        self.assertFalse(got[0][1], "solid, 1.1")
+        double = self.centre("UA", {**self.I33, "overtaking": "no"})
+        self.assertEqual(len(double), 2, "overtaking=no on 2 + 1: 1.3, double")
+        self.assertFalse(any(d for _, d in double))
+
+    def test_czechia_double_solid(self):
+        got = self.centre("CZ", self.I33)
+        self.assertEqual(len(got), 2)
+        self.assertFalse(any(d for _, d in got))
+        self.assertAlmostEqual(got[1][0] - got[0][0], 0.24, places=2)
+
+    def test_lane_line_between_the_two_stays_broken(self):
+        sp = roads.Spec(10.5, "paved", False, "primary", False)._replace(lanes=3)
+        lanes = [bool(lk.get("dash")) for lk, _, _ in roads.extras(sp, self.LINE, 16.12, country="CZ", osm=self.I33)
+                 if lk.get("kind") == "lane"]
+        self.assertTrue(lanes and all(lanes))
+
+    def test_two_lanes_unchanged(self):
+        self.assertTrue(all(d for _, d in self.centre("CZ", {}, lanes=2, width=7.5)), "a broken centre line")
+        one = self.centre("CZ", {"overtaking": "no", "lanes": "2"}, lanes=2, width=7.5)
+        self.assertEqual(len(one), 1, "two lanes, no overtaking: one solid line (V 1a)")
+        self.assertFalse(one[0][1])
+
+    def test_untagged_three_lanes(self):
+        got = self.centre("UA", None)
+        self.assertTrue(got and not any(d for _, d in got))
+
+    def test_other_styles_unchanged(self):
+        self.assertTrue(any(d for _, d in self.centre("US", self.I33)), "the US keeps its broken yellow line")
+        self.assertTrue(any(d for _, d in self.centre("DE", self.I33)))
+
+
 class BuswayStripeTest(unittest.TestCase):
     LINE = np.array([[0.0, 0, 0], [80.0, 0, 0]])
 
