@@ -21,7 +21,7 @@ from roads import COBBLE, COBBLE_ALIASES, GRAVEL, PAVED, REGIONAL_CLASSES, STYLE
 
 _KINDS = ("paved", "cobble", "gravel", "dirt")
 _KIND_CODE = {k: c for c, k in enumerate(_KINDS)}
-UNPAVED_VERDICT, PAVED_VERDICT = 2, 1
+UNPAVED_VERDICT, PAVED_VERDICT, GRAVEL_VERDICT = 2, 1, 3
 
 
 # ---- the Python versions (before earthfast 380), verbatim ----
@@ -74,7 +74,9 @@ def ref_surfaces(cls_s, vals, verdicts, osm_lanes, good, regional_on, se, stags,
     for i, v in verdicts.items():
         if vals[i] is not None:
             continue
-        if v == UNPAVED_VERDICT:
+        if v == GRAVEL_VERDICT:     # (plan 062: a pale hard road, light gravel; a track's own kind is "compacted")
+            vals[i] = "compacted" if cls_s[i] == "track" else "gravel"
+        elif v == UNPAVED_VERDICT:
             if cls_s[i] != "track":
                 vals[i] = "gravel"
         else:
