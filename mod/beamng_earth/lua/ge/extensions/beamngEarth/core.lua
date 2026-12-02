@@ -233,6 +233,7 @@ local function resetState()
     serverHeardAt = nil,     -- clock of the server's last message (updateBanner: a silent server does not answer)
     guard = edgeguard.new(), -- the edge guard's state (mode 'off' while the block can follow)
     deck = require('beamngEarth/deckguard').new(),   -- the deck guard's (bridges whose road tile has not come)
+    sink = require('beamngEarth/sinkguard').new(),   -- the sink guard's (the car under the ground, plan 063)
     guardBox = {},           -- the collidable area it guards (reused)
   }
 end
@@ -973,6 +974,7 @@ local function commitTerrain(msg, quiet)
   st.commitFrames = c
   M._psum.mod.note('swap')
   st.block = { cx = msg.cx, cy = msg.cy }
+  st.lastCommitClock = st.clock   -- (the sink guard's log: a sunk car this soon after a commit)
   net.send({ type = 'commit_terrain', anchorId = st.anchorId, cx = msg.cx, cy = msg.cy })
   st.lastFollowMs = sw()
   st.followCount = st.followCount + 1
@@ -2596,6 +2598,31 @@ function M._deckGuardStep(dtReal, dtSim)
   end
 end
 
+-- The sink guard (sinkguard.lua, plan 063): a wheel or the car under the ground is lifted out. Not while the car is being
+-- placed, a swap runs, the game is paused or an edge / deck guard holds it.
+M._sinkguard = require('beamngEarth/sinkguard')
+M._sinkFailed = false
+function M._sinkGuardStep()
+  if M._sinkFailed or not M._sinkguard.ON then return end
+  local c = M._sinkCtx
+  if not c then
+    c = { getVeh = M._deckCtx.getVeh, groundAt = M._deckCtx.groundAt,
+      inTunnel = function(x, y, z)
+        local amb = package.loaded['beamngEarth/ambience']
+        return amb and amb.inTunnel and amb.inTunnel(x, y, z) or false
+      end }
+    M._sinkCtx = c
+  end
+  c.clock, c.anchorId = st.clock, st.anchorId
+  c.sinceCommit = st.lastCommitClock and (st.clock - st.lastCommitClock) or nil
+  c.free = not (st.guard.pausedByUs or st.guard.mode == 'hold' or st.placeFrames or st.swap or st.floorZ or st.paused)
+  local ok, err = pcall(M._sinkguard.update, st.sink, c)
+  if not ok then
+    M._sinkFailed = true
+    log('E', 'beamngEarth', 'sink guard turned off: ' .. tostring(err))
+  end
+end
+
 local function updateBanner(dt)
   local i = bannerInfo
   i.net, i.session = net.state(), st.sessionId ~= nil
@@ -3547,6 +3574,7 @@ local function onUpdate(dtReal, dtSim)
     updateSky(dtReal)
     updateGuard()
     M._deckGuardStep(dtReal, dtSim)
+    M._sinkGuardStep()
     t = mark('sky', t)
   end
   drawUi(dtReal)
